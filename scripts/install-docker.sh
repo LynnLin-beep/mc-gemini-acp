@@ -9,7 +9,15 @@ set -euo pipefail
 
 REPO_URL="${MC_GEMINI_REPO:-https://github.com/LynnLin-beep/mc-gemini-acp.git}"
 RAW_BASE="${MC_GEMINI_RAW_BASE:-https://raw.githubusercontent.com/LynnLin-beep/mc-gemini-acp/main}"
-INSTALL_DIR="${INSTALL_DIR:-$HOME/mc-gemini-acp}"
+SCRIPT_SOURCE="${BASH_SOURCE[0]:-}"
+LOCAL_REPO_DIR=""
+if [ -n "$SCRIPT_SOURCE" ] && [ -f "$SCRIPT_SOURCE" ]; then
+  candidate_dir="$(cd "$(dirname "$SCRIPT_SOURCE")/.." && pwd)"
+  if [ -f "$candidate_dir/docker-compose.yml" ] && [ -f "$candidate_dir/Dockerfile" ]; then
+    LOCAL_REPO_DIR="$candidate_dir"
+  fi
+fi
+INSTALL_DIR="${INSTALL_DIR:-${LOCAL_REPO_DIR:-$HOME/mc-gemini-acp}}"
 NON_INTERACTIVE=false
 
 for arg in "$@"; do
@@ -67,17 +75,21 @@ prompt_var() {
   local input=""
   if [ -t 0 ]; then
     if [ "$is_secret" = true ]; then
-      read -r -s -p "$prompt_text" input || true
+      printf '%s' "$prompt_text"
+      read -r -s input || true
       printf '\n'
     else
-      read -r -p "$prompt_text [$default_val]: " input || true
+      printf '%s [%s]: ' "$prompt_text" "$default_val"
+      read -r input || true
     fi
   elif [ -r /dev/tty ]; then
     if [ "$is_secret" = true ]; then
-      read -r -s -p "$prompt_text" input </dev/tty || true
+      printf '%s' "$prompt_text" >/dev/tty
+      read -r -s input </dev/tty || true
       printf '\n' >/dev/tty
     else
-      read -r -p "$prompt_text [$default_val]: " input </dev/tty || true
+      printf '%s [%s]: ' "$prompt_text" "$default_val" >/dev/tty
+      read -r input </dev/tty || true
     fi
   else
     input="$default_val"
@@ -147,18 +159,24 @@ fi
 info "准备安装目录: $INSTALL_DIR"
 mkdir -p "$INSTALL_DIR"
 
-if [ -d "$INSTALL_DIR/.git" ] && command -v git >/dev/null 2>&1; then
+if [ -n "$LOCAL_REPO_DIR" ] && [ "$INSTALL_DIR" = "$LOCAL_REPO_DIR" ]; then
+  info "检测到正在本地仓库中运行，直接使用当前目录: $INSTALL_DIR"
+elif [ -d "$INSTALL_DIR/.git" ] && command -v git >/dev/null 2>&1; then
   info "检测到已有仓库，正在拉取最新版本..."
-  git -C "$INSTALL_DIR" pull --ff-only || warn "git pull 跳过（可能存在本地修改），继续使用当前目录文件。"
+  GIT_TERMINAL_PROMPT=0 git -C "$INSTALL_DIR" pull --ff-only || warn "git pull 跳过（可能网络受限或存在本地修改），继续使用当前目录文件。"
 elif [ ! -f "$INSTALL_DIR/docker-compose.yml" ]; then
   if command -v git >/dev/null 2>&1 && [ -z "$(ls -A "$INSTALL_DIR" 2>/dev/null)" ]; then
     info "正在克隆仓库到 $INSTALL_DIR ..."
-    git clone --depth 1 "$REPO_URL" "$INSTALL_DIR"
+    if ! GIT_TERMINAL_PROMPT=0 git clone --depth 1 "$REPO_URL" "$INSTALL_DIR"; then
+      err "克隆仓库失败！如果你所在网络访问 GitHub HTTPS 受限，请配置代理或改用 SSH："
+      printf '  MC_GEMINI_REPO=git@github.com:LynnLin-beep/mc-gemini-acp.git bash install-docker.sh\n' >&2
+      exit 1
+    fi
   else
     info "正在下载 docker-compose.yml 与配置模板..."
-    curl -fsSL "$RAW_BASE/docker-compose.yml" -o "$INSTALL_DIR/docker-compose.yml"
-    curl -fsSL "$RAW_BASE/.env.example" -o "$INSTALL_DIR/.env.example"
-    curl -fsSL "$RAW_BASE/Dockerfile" -o "$INSTALL_DIR/Dockerfile"
+    curl -fL --connect-timeout 10 --max-time 60 "$RAW_BASE/docker-compose.yml" -o "$INSTALL_DIR/docker-compose.yml"
+    curl -fL --connect-timeout 10 --max-time 60 "$RAW_BASE/.env.example" -o "$INSTALL_DIR/.env.example"
+    curl -fL --connect-timeout 10 --max-time 60 "$RAW_BASE/Dockerfile" -o "$INSTALL_DIR/Dockerfile"
   fi
 fi
 

@@ -158,8 +158,13 @@ MC_AUTO_LOGIN_DELAY_MS=1500
 在任意装有 Docker 的 Linux / macOS 机器直接粘贴运行，自动引导填写 MC 服务器地址、账号模式、生成固定 `DAEMON_TOKEN`、创建持久化目录并拉起容器（优先拉取 GitHub Actions 自动构建的 `ghcr.io/lynnlin-beep/mc-gemini-acp` 预构建镜像，未拉取到时自动本地构建）：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/LynnLin-beep/mc-gemini-acp/main/scripts/install-docker.sh | bash
+curl -fL --connect-timeout 15 https://raw.githubusercontent.com/LynnLin-beep/mc-gemini-acp/main/scripts/install-docker.sh -o install-docker.sh && bash install-docker.sh
 ```
+
+> 若所在网络访问 `raw.githubusercontent.com` 超时，可直接用 SSH 克隆后运行本地脚本（会自动复用当前目录不再重复拉取）：
+> ```bash
+> git clone git@github.com:LynnLin-beep/mc-gemini-acp.git && cd mc-gemini-acp && bash scripts/install-docker.sh
+> ```
 
 全自动无人值守（免交互）示例：
 
