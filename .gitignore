@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.env
+*.log
+.DS_Store
+memory.json
+.mc-auth-cache/
+mod-bridge/fabric/.gradle/
+mod-bridge/fabric/build/
+mod-bridge/fabric/run/
+

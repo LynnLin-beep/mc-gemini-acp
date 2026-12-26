@@ -1,0 +1,56 @@
+plugins {
+    id 'java-library'
+    id 'net.neoforged.moddev' version '2.0.74'
+}
+
+def targetMc = project.findProperty('mc_version') ?: '1.21.1'
+def versionPropsFile = file("versions/${targetMc}.properties")
+if (!versionPropsFile.exists()) {
+    throw new GradleException("Unsupported NeoForge mc_version='${targetMc}'. Available: " +
+        file('versions').listFiles().collect { it.name.replace('.properties', '') }.sort().join(', '))
+}
+
+def vProps = new Properties()
+versionPropsFile.withInputStream { vProps.load(it) }
+
+def mcVersion = vProps.getProperty('minecraft_version')
+def neoVersion = vProps.getProperty('neo_version')
+def javaTarget = Integer.parseInt(vProps.getProperty('java_version'))
+def mcRange = vProps.getProperty('minecraft_range')
+def neoRange = vProps.getProperty('neo_range')
+
+version = "${project.mod_version}+mc${mcVersion}"
+group = project.maven_group
+
+base {
+    archivesName = project.archives_base_name
+}
+
+java {
+    toolchain.languageVersion = JavaLanguageVersion.of(javaTarget)
+}
+
+neoForge {
+    version = neoVersion
+}
+
+sourceSets {
+    main {
+        java {
+            srcDir '../common/src/main/java'
+        }
+    }
+}
+
+processResources {
+    inputs.property "version", project.version
+    inputs.property "minecraft_range", mcRange
+    inputs.property "neo_range", neoRange
+    filesMatching("META-INF/neoforge.mods.toml") {
+        expand(
+            "version": project.version,
+            "minecraft_range": mcRange,
+            "neo_range": neoRange
+        )
+    }
+}

@@ -1,0 +1,450 @@
+import path from 'node:path';
+import readline from 'node:readline';
+import { fileURLToPath } from 'node:url';
+import type { AppConfig } from '../config.js';
+import { BotController } from '../bot/bot-controller.js';
+import { tryHandleFastCommand } from '../bot/fast-commands.js';
+import { formatSnapshotCompact } from '../bot/perception.js';
+import { ModBridgeController } from '../bridge/mod-bridge-controller.js';
+import { BotDaemonServer } from '../daemon/server.js';
+import type { BotEvent, IBotBackend } from '../types.js';
+import { AcpClient } from './client.js';
+import { FallbackPlanner, type PlannerTelemetry } from './fallback-planner.js';
+import type { AcpMcpServerStdio, AcpSessionUpdateParams } from './protocol.js';
+import {
+  buildAutonomousTickPrompt,
+  buildBootstrapPrompt,
+  buildEventBatchPrompt,
+} from './prompt-builder.js';
+
+const PRIORITY_RANK: Record<BotEvent['priority'], number> = {
+  low: 0,
+  normal: 1,
+  high: 2,
+  urgent: 3,
+};
+
+const IGNORED_AUTOMATIC_EVENTS = new Set([
+  'error',
+  'end',
+  'kicked',
+  'auth_required',
+  'auto_login',
+  'mod_bridge_connected',
+  'mod_bridge_disconnected',
+]);
+
+export interface BridgeOptions {
+  config: AppConfig;
+  controller?: IBotBackend;
+  mcpCommand?: { command: string; args: string[] };
+  enableRepl?: boolean;
+  logger?: (line: string) => void;
+}
+
+/**
+ * Full-stack ACP <-> Minecraft coordinator supporting both Mineflayer (vanilla/plugin)
+ * and ModBridge (Fabric/NeoForge modpacks).
+ */
+export class AcpMinecraftBridge {
+  public readonly controller: IBotBackend;
+  public readonly daemon: BotDaemonServer;
+  public readonly acp: AcpClient;
+  private readonly fallbackPlanner: FallbackPlanner;
+  private readonly telemetry: PlannerTelemetry = {
+    lastEngine: null,
+    lastLatencyMs: null,
+    lastAt: null,
+    lastError: null,
+    totalTurns: 0,
+    fallbackTurns: 0,
+    fastCommandHits: 0,
+  };
+
+  private eventQueue: BotEvent[] = [];
+  private debounceTimer: NodeJS.Timeout | null = null;
+  private autonomousTimer: NodeJS.Timeout | null = null;
+  private processingTurn = false;
+  private requestEpoch = 0;
+  private started = false;
+  private shuttingDown = false;
+  private repl: readline.Interface | null = null;
+  private readonly logFn: (line: string) => void;
+
+  constructor(private readonly options: BridgeOptions) {
+    this.logFn = options.logger ?? ((line) => console.log(line));
+    this.fallbackPlanner = new FallbackPlanner(options.config);
+    this.controller =
+      options.controller ??
+      (options.config.backend === 'mod_bridge'
+        ? new ModBridgeController(options.config)
+        : new BotController({ config: options.config }));
+    this.daemon = new BotDaemonServer({
+      host: options.config.daemon.host,
+      port: options.config.daemon.port,
+      token: options.config.daemon.token,
+      corsOrigin: options.config.daemon.corsOrigin,
+      controller: this.controller,
+      telemetryProvider: () => ({ ...this.telemetry }),
+    });
+    this.acp = new AcpClient({
+      command: options.config.acp.agentCommand,
+      args: options.config.acp.agentArgs,
+      cwd: options.config.acp.sessionCwd,
+      allowUnsafeTools: options.config.acp.allowUnsafeTools,
+      promptTimeoutMs: options.config.acp.promptTimeoutMs,
+      onLog: (level, msg) => {
+        if (level === 'debug' && !process.env.DEBUG) return;
+        this.logFn(`[ACP][${level.toUpperCase()}] ${msg}`);
+      },
+    });
+  }
+
+  async start(): Promise<void> {
+    if (this.started) return;
+    this.started = true;
+    this.shuttingDown = false;
+
+    // 1. Start local Bot Control Daemon first so MCP server can reach it immediately
+    const { url } = await this.daemon.start();
+    this.logFn(`[Daemon] Listening at ${url}`);
+    this.logFn(`[Web Panel] Open ${url}/?token=${this.daemon.token} in your browser`);
+    this.logFn(`[Web/Remote MCP] Streamable HTTP endpoint: ${url}/mcp (Bearer token or ?token=...)`);
+
+    // 2. Wire Bot events -> ACP prompt queue
+    this.controller.on('bot_event', (event: BotEvent) => this.onBotEvent(event));
+
+    // 3. Connect selected Minecraft backend (Mineflayer OR ModBridge WebSocket server)
+    if (this.controller instanceof ModBridgeController) {
+      await this.controller.connect();
+      this.logFn(
+        `[ModBridge] Listening for Fabric/NeoForge companion mod at ${this.controller.wsUrl}`
+      );
+      this.logFn(`[ModBridge] Auth Token: ${this.controller.token}`);
+    } else {
+      this.logFn(
+        `[MC] Connecting as "${this.options.config.mc.username}" to ${this.options.config.mc.host}:${this.options.config.mc.port} (${this.options.config.mc.auth}, profile=${this.options.config.mc.profile})...`
+      );
+      await this.controller.connect();
+      await this.waitForInitialSpawn(6000);
+    }
+
+    // 4. Spawn Gemini CLI via ACP and pass our Minecraft MCP server
+    this.wireAcpStreams();
+    const mcpServerDef = this.buildMcpServerDefinition(url, this.daemon.token);
+    await this.acp.start([mcpServerDef]);
+
+    // 5. Send bootstrap persona & world state prompt
+    const snapshot = this.controller.getSnapshot();
+    const bootstrapPrompt = buildBootstrapPrompt(this.options.config, snapshot);
+    this.logFn('[ACP] Sending bootstrap instructions to Gemini...');
+    await this.runAcpTurn(bootstrapPrompt, false);
+
+    // 6. Optional periodic autonomous tick
+    const tickSec = this.options.config.acp.autonomousTickSec;
+    if (tickSec > 0) {
+      this.autonomousTimer = setInterval(() => {
+        const snap = this.controller.getSnapshot();
+        if (!this.processingTurn && this.controller.isConnected() && !snap.activeTask) {
+          void this.runAcpTurn(buildAutonomousTickPrompt(snap), false);
+        }
+      }, tickSec * 1000);
+    }
+
+    // 7. Optional interactive terminal REPL
+    if (this.options.enableRepl) {
+      this.startRepl();
+    }
+  }
+
+  async stop(): Promise<void> {
+    this.shuttingDown = true;
+    if (this.debounceTimer) {
+      clearTimeout(this.debounceTimer);
+      this.debounceTimer = null;
+    }
+    if (this.autonomousTimer) {
+      clearInterval(this.autonomousTimer);
+      this.autonomousTimer = null;
+    }
+    if (this.repl) {
+      this.repl.close();
+      this.repl = null;
+    }
+    await this.acp.stop();
+    await this.controller.disconnect();
+    await this.daemon.stop();
+    this.started = false;
+  }
+
+  getTelemetry(): PlannerTelemetry {
+    return { ...this.telemetry };
+  }
+
+  invalidateInFlightTurns(reason = 'Cancelled'): void {
+    this.requestEpoch += 1;
+    this.acp.cancelCurrentTurn();
+    this.logFn(`[ACP] Invalidated stale turns (epoch=${this.requestEpoch}: ${reason})`);
+  }
+
+  async sendManualPrompt(text: string): Promise<void> {
+    const snap = this.controller.getSnapshot();
+    const prompt = [
+      `【终端操作员指令】${text}`,
+      '',
+      formatSnapshotCompact(snap),
+    ].join('\n');
+    await this.runAcpTurn(prompt, true, []);
+  }
+
+  private buildMcpServerDefinition(daemonUrl: string, token: string): AcpMcpServerStdio {
+    if (this.options.mcpCommand) {
+      return {
+        name: 'minecraft',
+        command: this.options.mcpCommand.command,
+        args: this.options.mcpCommand.args,
+        env: [
+          { name: 'MC_DAEMON_URL', value: daemonUrl },
+          { name: 'MC_DAEMON_TOKEN', value: token },
+        ],
+      };
+    }
+
+    const thisFile = fileURLToPath(import.meta.url);
+    const srcOrDistDir = path.resolve(path.dirname(thisFile), '..');
+    const isTsRuntime = thisFile.endsWith('.ts');
+    const cliEntry = path.join(srcOrDistDir, isTsRuntime ? 'cli.ts' : 'cli.js');
+
+    return {
+      name: 'minecraft',
+      command: process.execPath,
+      args: isTsRuntime
+        ? ['--import', 'tsx', cliEntry, 'mcp', '--daemon']
+        : [cliEntry, 'mcp', '--daemon'],
+      env: [
+        { name: 'MC_DAEMON_URL', value: daemonUrl },
+        { name: 'MC_DAEMON_TOKEN', value: token },
+      ],
+    };
+  }
+
+  private waitForInitialSpawn(timeoutMs: number): Promise<void> {
+    if (this.controller.isConnected()) return Promise.resolve();
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.controller.off('bot_event', onEvent);
+        resolve();
+      }, timeoutMs);
+      const onEvent = (ev: BotEvent) => {
+        if (ev.type === 'spawn') {
+          clearTimeout(timer);
+          this.controller.off('bot_event', onEvent);
+          resolve();
+        }
+      };
+      this.controller.on('bot_event', onEvent);
+    });
+  }
+
+  private wireAcpStreams(): void {
+    this.acp.on('update', (payload: AcpSessionUpdateParams) => {
+      const u = payload.update;
+      if (u.sessionUpdate === 'tool_call') {
+        this.logFn(`[Gemini -> Tool] ${u.title ?? u.toolCallId ?? 'unknown'}`);
+      } else if (u.sessionUpdate === 'tool_call_update' && u.status === 'completed') {
+        this.logFn(`[Tool Done] ${u.title ?? u.toolCallId ?? 'tool'}`);
+      } else if (u.sessionUpdate === 'agent_message_chunk' && u.content?.text) {
+        process.stdout.write(u.content.text);
+      }
+    });
+
+    this.acp.on('exit', ({ code, signal }: { code: number | null; signal: string | null }) => {
+      if (!this.shuttingDown) {
+        this.logFn(`[ACP] Agent process exited unexpectedly (code=${code}, signal=${signal}).`);
+      }
+    });
+  }
+
+  private onBotEvent(event: BotEvent): void {
+    this.logFn(`[MC Event][${event.type}] ${event.summary}`);
+    if (IGNORED_AUTOMATIC_EVENTS.has(event.type) || event.type === 'spawn') {
+      return;
+    }
+
+    // 0ms fast-path shortcut commands (stop/follow/guard/status/store/sleep/gear)
+    if (
+      this.options.config.mc.fastCommands &&
+      (event.type === 'chat' || event.type === 'whisper')
+    ) {
+      const sender = String(event.payload.sender ?? '');
+      const message = String(event.payload.message ?? '');
+      if (sender && message) {
+        void this.handleFastCommandOrQueue(event, sender, message);
+        return;
+      }
+    }
+
+    this.enqueueEvent(event);
+  }
+
+  private async handleFastCommandOrQueue(
+    event: BotEvent,
+    sender: string,
+    message: string
+  ): Promise<void> {
+    const fast = await tryHandleFastCommand(this.controller, sender, message);
+    if (fast.handled) {
+      this.telemetry.fastCommandHits += 1;
+      this.telemetry.lastEngine = 'fast_command';
+      this.telemetry.lastLatencyMs = 0;
+      this.telemetry.lastAt = Date.now();
+      if (fast.command === 'stop') {
+        this.invalidateInFlightTurns('0ms fast stop command');
+      }
+      this.logFn(`[FastCmd][0ms] ${sender}: "${message}" -> ${fast.command}`);
+      return;
+    }
+    this.enqueueEvent(event);
+  }
+
+  private enqueueEvent(event: BotEvent): void {
+    // Ignore low-priority join/leave noise if a task is actively running
+    if (event.priority === 'low' && this.processingTurn) {
+      return;
+    }
+
+    this.eventQueue.push(event);
+    if (this.eventQueue.length > 20) {
+      this.eventQueue.splice(0, this.eventQueue.length - 20);
+    }
+
+    const delayMs = event.priority === 'urgent' ? 50 : 450;
+    if (this.debounceTimer) clearTimeout(this.debounceTimer);
+    this.debounceTimer = setTimeout(() => {
+      this.debounceTimer = null;
+      void this.flushEventQueue();
+    }, delayMs);
+  }
+
+  private async flushEventQueue(): Promise<void> {
+    if (this.shuttingDown || this.processingTurn) return;
+    if (this.eventQueue.length === 0) return;
+
+    const batch = this.eventQueue.splice(0, this.eventQueue.length);
+    batch.sort((a, b) => PRIORITY_RANK[b.priority] - PRIORITY_RANK[a.priority]);
+    const hasChatEvent = batch.some((e) => e.type === 'chat' || e.type === 'whisper');
+    const prompt = buildEventBatchPrompt(batch, this.controller.getSnapshot());
+    await this.runAcpTurn(prompt, hasChatEvent, batch);
+  }
+
+  private async runAcpTurn(
+    prompt: string,
+    allowChatFallback: boolean,
+    sourceEvents: BotEvent[] = []
+  ): Promise<void> {
+    if (this.processingTurn || this.shuttingDown) return;
+    this.processingTurn = true;
+    const myEpoch = this.requestEpoch;
+    const startedAt = Date.now();
+    this.telemetry.totalTurns += 1;
+
+    try {
+      if (!this.acp.currentSessionId) {
+        throw new Error('ACP session is not active');
+      }
+      const result = await this.acp.prompt(prompt);
+      if (myEpoch !== this.requestEpoch) {
+        this.logFn('[ACP] Discarded stale ACP response after newer interruption.');
+        return;
+      }
+
+      this.telemetry.lastEngine = 'acp';
+      this.telemetry.lastLatencyMs = Date.now() - startedAt;
+      this.telemetry.lastAt = Date.now();
+      this.telemetry.lastError = null;
+
+      if (result.text) {
+        this.logFn('');
+      }
+
+      if (
+        allowChatFallback &&
+        this.options.config.acp.autoChatFallback &&
+        !result.calledChatTool &&
+        result.text &&
+        this.controller.isConnected()
+      ) {
+        const cleaned = result.text
+          .replace(/```[\s\S]*?```/g, '')
+          .replace(/[*_`#>-]/g, '')
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (cleaned && cleaned !== '保持待机' && cleaned.length <= 220) {
+          await this.controller.sendChat(cleaned).catch(() => undefined);
+        }
+      }
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      this.telemetry.lastError = errMsg;
+      this.logFn(`[ACP][WARN] Primary ACP turn failed (${errMsg}), engaging fallback chain...`);
+
+      if (myEpoch === this.requestEpoch && !this.shuttingDown) {
+        const snap = this.controller.getSnapshot();
+        const decision = await this.fallbackPlanner.plan(prompt, sourceEvents, snap);
+        if (decision && myEpoch === this.requestEpoch) {
+          this.telemetry.fallbackTurns += 1;
+          this.telemetry.lastEngine = decision.engine;
+          this.telemetry.lastLatencyMs = Date.now() - startedAt;
+          this.telemetry.lastAt = Date.now();
+          this.logFn(`[Fallback][${decision.engine}] Executing ${decision.toolCalls.length} tool(s).`);
+          await this.fallbackPlanner.executeDecision(
+            this.controller,
+            decision,
+            () => myEpoch !== this.requestEpoch || this.shuttingDown
+          );
+        }
+      }
+    } finally {
+      this.processingTurn = false;
+      if (this.eventQueue.length > 0 && !this.shuttingDown) {
+        void this.flushEventQueue();
+      }
+    }
+  }
+
+  private startRepl(): void {
+    this.logFn(
+      '[REPL] 输入任意指令发给 Gemini，或使用: /status | /say <消息> | /stop | /quit'
+    );
+    this.repl = readline.createInterface({
+      input: process.stdin,
+      output: process.stdout,
+      prompt: 'mc-acp> ',
+    });
+    this.repl.prompt();
+    this.repl.on('line', async (line) => {
+      const input = line.trim();
+      if (!input) {
+        this.repl?.prompt();
+        return;
+      }
+      if (input === '/quit' || input === '/exit') {
+        await this.stop();
+        process.exit(0);
+      } else if (input === '/status') {
+        this.logFn(formatSnapshotCompact(this.controller.getSnapshot()));
+      } else if (input === '/stop') {
+        const res = await this.controller.stopAll();
+        this.invalidateInFlightTurns('REPL /stop');
+        this.logFn(`[STOP] ${res.message}`);
+      } else if (input.startsWith('/say ')) {
+        const msg = input.slice(5).trim();
+        const res = await this.controller.sendChat(msg);
+        this.logFn(`[CHAT] ${res.message}`);
+      } else {
+        await this.sendManualPrompt(input);
+      }
+      this.repl?.prompt();
+    });
+  }
+}

@@ -1,0 +1,158 @@
+package io.mcgemini.bridge.core;
+
+import com.google.gson.Gson;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.WebSocket;
+import java.time.Duration;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
+
+/**
+ * Zero-dependency JDK 17+ WebSocket client speaking mc-gemini-mod-bridge v1.
+ * Shared across Fabric (1.19.2–1.21.4), Forge (1.19.2–1.20.1), and NeoForge (1.20.4–1.21.4).
+ */
+public final class BridgeWsClient {
+    private static final Gson GSON = new Gson();
+
+    private final BridgeConfig config;
+    private final Runnable onConnected;
+    private final Consumer<JsonObject> messageHandler;
+    private final Consumer<String> logger;
+    private final HttpClient httpClient;
+    private final ScheduledExecutorService scheduler;
+    private final AtomicBoolean running = new AtomicBoolean(false);
+    private volatile WebSocket socket;
+
+    public BridgeWsClient(
+            BridgeConfig config,
+            Runnable onConnected,
+            Consumer<JsonObject> messageHandler,
+            Consumer<String> logger
+    ) {
+        this.config = config;
+        this.onConnected = onConnected;
+        this.messageHandler = messageHandler;
+        this.logger = logger != null ? logger : System.out::println;
+        this.httpClient = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(10))
+                .build();
+        this.scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "mc-gemini-bridge-ws");
+            t.setDaemon(true);
+            return t;
+        });
+    }
+
+    public void start() {
+        if (running.compareAndSet(false, true)) {
+            connectNow();
+        }
+    }
+
+    public void stop() {
+        running.set(false);
+        WebSocket ws = this.socket;
+        this.socket = null;
+        if (ws != null) {
+            try {
+                ws.sendClose(WebSocket.NORMAL_CLOSURE, "Server stopping");
+            } catch (Exception ignored) {
+                // ignore
+            }
+        }
+        scheduler.shutdownNow();
+    }
+
+    public boolean isConnected() {
+        return socket != null && !socket.isOutputClosed();
+    }
+
+    public void sendJson(JsonObject obj) {
+        WebSocket ws = this.socket;
+        if (ws == null || ws.isOutputClosed()) {
+            return;
+        }
+        try {
+            ws.sendText(GSON.toJson(obj), true);
+        } catch (Exception e) {
+            logger.accept("[mc-gemini-bridge] Failed to send frame: " + e.getMessage());
+        }
+    }
+
+    private void connectNow() {
+        if (!running.get()) {
+            return;
+        }
+        URI uri = URI.create(config.wsUrl);
+        logger.accept("[mc-gemini-bridge] Connecting to " + uri + " ...");
+        httpClient.newWebSocketBuilder()
+                .header("Authorization", "Bearer " + config.token)
+                .connectTimeout(Duration.ofSeconds(10))
+                .buildAsync(uri, new ListenerImpl())
+                .whenComplete((ws, err) -> {
+                    if (err != null) {
+                        logger.accept("[mc-gemini-bridge] Connect failed (" + err.getMessage() + "), retrying in 5s...");
+                        scheduleReconnect();
+                        return;
+                    }
+                    this.socket = ws;
+                    logger.accept("[mc-gemini-bridge] Connected to mc-gemini-acp!");
+                    onConnected.run();
+                });
+    }
+
+    private void scheduleReconnect() {
+        if (!running.get()) {
+            return;
+        }
+        scheduler.schedule(this::connectNow, 5, TimeUnit.SECONDS);
+    }
+
+    private final class ListenerImpl implements WebSocket.Listener {
+        private final StringBuilder textBuffer = new StringBuilder();
+
+        @Override
+        public void onOpen(WebSocket webSocket) {
+            webSocket.request(1);
+        }
+
+        @Override
+        public CompletionStage<?> onText(WebSocket webSocket, CharSequence data, boolean last) {
+            textBuffer.append(data);
+            if (last) {
+                String payload = textBuffer.toString();
+                textBuffer.setLength(0);
+                try {
+                    JsonObject obj = JsonParser.parseString(payload).getAsJsonObject();
+                    messageHandler.accept(obj);
+                } catch (Exception e) {
+                    logger.accept("[mc-gemini-bridge] Malformed JSON frame: " + e.getMessage());
+                }
+            }
+            webSocket.request(1);
+            return null;
+        }
+
+        @Override
+        public CompletionStage<?> onClose(WebSocket webSocket, int statusCode, String reason) {
+            logger.accept("[mc-gemini-bridge] Socket closed (" + statusCode + ": " + reason + ")");
+            socket = null;
+            scheduleReconnect();
+            return null;
+        }
+
+        @Override
+        public void onError(WebSocket webSocket, Throwable error) {
+            logger.accept("[mc-gemini-bridge] Socket error: " + error.getMessage());
+            socket = null;
+            scheduleReconnect();
+        }
+    }
+}

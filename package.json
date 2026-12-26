@@ -1,0 +1,53 @@
+{
+  "name": "mc-gemini-acp",
+  "version": "1.0.0",
+  "description": "ACP (Agent Client Protocol) & MCP bridge connecting Gemini CLI to Minecraft servers as a full-capability autonomous player, inspired by Mindcraft and mc_aiplayer.",
+  "license": "MIT",
+  "author": "LynnLin-beep <191035345+LynnLin-beep@users.noreply.github.com> (https://github.com/LynnLin-beep)",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/LynnLin-beep/mc-gemini-acp.git"
+  },
+  "homepage": "https://github.com/LynnLin-beep/mc-gemini-acp#readme",
+  "bugs": {
+    "url": "https://github.com/LynnLin-beep/mc-gemini-acp/issues"
+  },
+  "type": "module",
+  "main": "dist/index.js",
+  "bin": {
+    "mc-gemini-acp": "dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsx src/cli.ts",
+    "start": "node dist/cli.js play",
+    "daemon": "node dist/cli.js daemon",
+    "mcp": "node dist/cli.js mcp",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.1",
+    "dotenv": "^16.4.7",
+    "minecraft-data": "^3.88.0",
+    "mineflayer": "^4.28.0",
+    "mineflayer-armor-manager": "^2.0.1",
+    "mineflayer-auto-eat": "^5.0.3",
+    "mineflayer-collectblock": "^1.6.0",
+    "mineflayer-pathfinder": "^2.4.5",
+    "mineflayer-pvp": "^1.3.2",
+    "mineflayer-tool": "^1.2.0",
+    "vec3": "^0.1.10",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.2"
+  }
+}

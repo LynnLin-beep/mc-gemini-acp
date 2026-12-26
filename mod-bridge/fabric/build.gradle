@@ -1,0 +1,72 @@
+plugins {
+    id 'fabric-loom' version '1.9-SNAPSHOT'
+    id 'maven-publish'
+}
+
+def targetMc = project.findProperty('mc_version') ?: '1.21.1'
+def versionPropsFile = file("versions/${targetMc}.properties")
+if (!versionPropsFile.exists()) {
+    throw new GradleException("Unsupported Fabric mc_version='${targetMc}'. Available: " +
+        file('versions').listFiles().collect { it.name.replace('.properties', '') }.sort().join(', '))
+}
+
+def vProps = new Properties()
+versionPropsFile.withInputStream { vProps.load(it) }
+
+def mcVersion = vProps.getProperty('minecraft_version')
+def yarnMappings = vProps.getProperty('yarn_mappings')
+def loaderVersion = vProps.getProperty('loader_version')
+def fabricVersion = vProps.getProperty('fabric_version')
+def javaTarget = Integer.parseInt(vProps.getProperty('java_version'))
+def compatDir = vProps.getProperty('compat_dir')
+def minecraftDep = vProps.getProperty('minecraft_dep')
+
+version = "${project.mod_version}+mc${mcVersion}"
+group = project.maven_group
+
+base {
+    archivesName = project.archives_base_name
+}
+
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    minecraft "com.mojang:minecraft:${mcVersion}"
+    mappings "net.fabricmc:yarn:${yarnMappings}:v2"
+    modImplementation "net.fabricmc:fabric-loader:${loaderVersion}"
+    modImplementation "net.fabricmc.fabric-api:fabric-api:${fabricVersion}"
+}
+
+sourceSets {
+    main {
+        java {
+            srcDir '../common/src/main/java'
+            srcDir "src/${compatDir}/java"
+        }
+    }
+}
+
+java {
+    withSourcesJar()
+    sourceCompatibility = JavaVersion.toVersion(javaTarget)
+    targetCompatibility = JavaVersion.toVersion(javaTarget)
+}
+
+tasks.withType(JavaCompile).configureEach {
+    it.options.release = javaTarget
+}
+
+processResources {
+    inputs.property "version", project.version
+    inputs.property "minecraft_dep", minecraftDep
+    inputs.property "java_version", javaTarget
+    filesMatching("fabric.mod.json") {
+        expand(
+            "version": project.version,
+            "minecraft_dep": minecraftDep,
+            "java_version": javaTarget
+        )
+    }
+}

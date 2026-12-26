@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "id": "mc_gemini_bridge",
+  "version": "${version}",
+  "name": "MC Gemini ACP Bridge",
+  "description": "Multi-version Fabric bridge connecting modded Minecraft servers/players to mc-gemini-acp over WebSocket.",
+  "authors": ["LynnLin-beep"],
+  "contact": {
+    "homepage": "https://github.com/LynnLin-beep/mc-gemini-acp",
+    "sources": "https://github.com/LynnLin-beep/mc-gemini-acp"
+  },
+  "license": "MIT",
+  "environment": "*",
+  "entrypoints": {
+    "main": [
+      "io.mcgemini.bridge.McGeminiBridgeMod"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.15.0",
+    "minecraft": "${minecraft_dep}",
+    "java": ">=${java_version}",
+    "fabric-api": "*"
+  }
+}

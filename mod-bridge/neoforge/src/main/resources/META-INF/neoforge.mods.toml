@@ -1,0 +1,25 @@
+modLoader="javafml"
+loaderVersion="[2,)"
+license="MIT"
+
+[[mods]]
+modId="mc_gemini_bridge"
+version="${version}"
+displayName="MC Gemini ACP Bridge"
+authors="LynnLin-beep"
+displayURL="https://github.com/LynnLin-beep/mc-gemini-acp"
+description='''Multi-version NeoForge bridge connecting modded Minecraft servers to mc-gemini-acp over WebSocket.'''
+
+[[dependencies.mc_gemini_bridge]]
+modId="neoforge"
+type="required"
+versionRange="${neo_range}"
+ordering="NONE"
+side="BOTH"
+
+[[dependencies.mc_gemini_bridge]]
+modId="minecraft"
+type="required"
+versionRange="${minecraft_range}"
+ordering="NONE"
+side="BOTH"

@@ -1,0 +1,61 @@
+plugins {
+    id 'java-library'
+    id 'net.minecraftforge.gradle' version '[6.0,6.2)'
+}
+
+def targetMc = project.findProperty('mc_version') ?: '1.20.1'
+def versionPropsFile = file("versions/${targetMc}.properties")
+if (!versionPropsFile.exists()) {
+    throw new GradleException("Unsupported Forge mc_version='${targetMc}'. Available: " +
+        file('versions').listFiles().collect { it.name.replace('.properties', '') }.sort().join(', '))
+}
+
+def vProps = new Properties()
+versionPropsFile.withInputStream { vProps.load(it) }
+
+def mcVersion = vProps.getProperty('minecraft_version')
+def forgeVersion = vProps.getProperty('forge_version')
+def javaTarget = Integer.parseInt(vProps.getProperty('java_version'))
+def mcRange = vProps.getProperty('minecraft_range')
+def forgeRange = vProps.getProperty('forge_range')
+def loaderRange = vProps.getProperty('loader_range')
+
+version = "${project.mod_version}+mc${mcVersion}"
+group = project.maven_group
+
+base {
+    archivesName = project.archives_base_name
+}
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(javaTarget)
+
+minecraft {
+    mappings channel: 'official', version: mcVersion
+}
+
+dependencies {
+    minecraft "net.minecraftforge:forge:${mcVersion}-${forgeVersion}"
+}
+
+sourceSets {
+    main {
+        java {
+            srcDir '../common/src/main/java'
+        }
+    }
+}
+
+processResources {
+    inputs.property "version", project.version
+    inputs.property "minecraft_range", mcRange
+    inputs.property "forge_range", forgeRange
+    inputs.property "loader_range", loaderRange
+    filesMatching("META-INF/mods.toml") {
+        expand(
+            "version": project.version,
+            "minecraft_range": mcRange,
+            "forge_range": forgeRange,
+            "loader_range": loaderRange
+        )
+    }
+}
