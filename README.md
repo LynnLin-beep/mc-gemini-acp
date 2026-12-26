@@ -134,14 +134,18 @@ MC_AUTO_LOGIN_DELAY_MS=1500
 
 ---
 
-### 6. 远程 / 网页 MCP（Streamable HTTP `/mcp`）与 BE 基岩版（GeyserMC + Floodgate）联机
+### 6. 远程 / 网页 MCP（Streamable HTTP `/mcp`）、单窗口会话复用与 BE 基岩版联机
 
-- **标准 Streamable HTTP MCP 端点**：
-  - 启动 `npm start` 或 `npm run daemon` 后，Daemon 自动同时暴露 **`POST http://127.0.0.1:38475/mcp`**（支持 `Authorization: Bearer <token>` 或 `?token=<token>` 以及 CORS 跨域预检），可直接接入远端 Gemini CLI、Gemini Enterprise、Open WebUI、LobeChat、MCP Inspector 等远程/网页 MCP 客户端。
+- **标准 Streamable HTTP MCP 端点（默认有状态会话 + SSE）**：
+  - 启动 `npm start` 或 `npm run daemon` 后，Daemon 自动同时暴露 **`http://127.0.0.1:38475/mcp`**（支持 `POST`/`GET` SSE/`DELETE`，支持 `Authorization: Bearer <token>` 或 `?token=<token>` 以及 CORS 跨域预检），可直接接入远端 Gemini CLI、Gemini Enterprise、Open WebUI、LobeChat、MCP Inspector 等远程/网页 MCP 客户端。
   - 也可单独启动纯 HTTP MCP 服务：
     ```bash
     node dist/cli.js mcp --http --embedded --mcp-port 38477 --daemon-token 你的密钥
     ```
+  - 默认启用 **`MCP_HTTP_SESSION_MODE=stateful`** 持久化 `mcp-session-id`（也可通过 `MCP_HTTP_SESSION_ID` 固定单一会话 ID，或切回 `stateless`）。
+- **单窗口复用与跨端记忆互通（ACP + CLI + 网页）**：
+  - **ACP 单会话续接**：默认开启 `ACP_PERSIST_SESSION=true`，启动后自动把 `sessionId` 缓存至 `.mc-acp-session.json`；下次重启时若 Agent 支持 `loadSession`（如新版 `gemini --acp`），会自动调用 `session/load` 续接同一个会话窗口并发送轻量重连状态（失败或过期时自动回退 `session/new`）。也可用 `ACP_SESSION_ID` / `--session-id` 指定固定会话。
+  - **跨网页/CLI 共享记忆资源**：除 `minecraft://state` 外，MCP Server 额外暴露 **`minecraft://memory`** 资源，实时同步持久化路标、笔记、共同经历、多步计划、共享箱、情绪以及持久化近期聊天记录；后台常驻 `npm run daemon` 并固定 `DAEMON_TOKEN` 后，CLI（`gemini --resume latest`）与网页端书签对话可无缝接力操控同一名玩家角色。
 - **BE 基岩版（通过 GeyserMC + Floodgate 进 Java 服）无缝兼容**：
   - 默认 `MC_GEYSER_PREFIX=.`：你在 `.env` 填 `MC_OWNERS=Steve` 时，会自动同时匹配 Java 端 `Steve` 和通过 Geyser+Floodgate 进服的 BE 玩家 `.Steve`（含 Xbox 空格转下划线归一化）；`mc_go_to_player`、`mc_whisper`、`mc_give_item`、`mc_look_at`、`follow` 均会自动解析 `.Steve` 在线真名，并在状态快照中标注 `[BE]` 提醒 Gemini 发送适配手机/平板屏幕的简短回复。
 

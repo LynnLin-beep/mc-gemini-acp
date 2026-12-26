@@ -58,7 +58,10 @@ export interface AcpInitializeParams {
 
 export interface AcpInitializeResult {
   protocolVersion: number;
-  agentCapabilities?: Record<string, unknown>;
+  agentCapabilities?: {
+    loadSession?: boolean;
+    [key: string]: unknown;
+  };
   agentInfo?: {
     name?: string;
     title?: string;
@@ -72,6 +75,12 @@ export interface AcpInitializeResult {
 }
 
 export interface AcpNewSessionParams {
+  cwd: string;
+  mcpServers: AcpMcpServerStdio[];
+}
+
+export interface AcpLoadSessionParams {
+  sessionId: string;
   cwd: string;
   mcpServers: AcpMcpServerStdio[];
 }

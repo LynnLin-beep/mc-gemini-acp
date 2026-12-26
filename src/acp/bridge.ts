@@ -3,7 +3,7 @@ import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import type { AppConfig } from '../config.js';
 import { BotController } from '../bot/bot-controller.js';
-import { tryHandleFastCommand } from '../bot/fast-commands.js';
+import { isStopFastCommand, tryHandleFastCommand } from '../bot/fast-commands.js';
 import { formatSnapshotCompact } from '../bot/perception.js';
 import { ModBridgeController } from '../bridge/mod-bridge-controller.js';
 import { BotDaemonServer } from '../daemon/server.js';
@@ -15,6 +15,7 @@ import {
   buildAutonomousTickPrompt,
   buildBootstrapPrompt,
   buildEventBatchPrompt,
+  buildResumePrompt,
 } from './prompt-builder.js';
 
 const PRIORITY_RANK: Record<BotEvent['priority'], number> = {
@@ -69,11 +70,14 @@ export class AcpMinecraftBridge {
   private requestEpoch = 0;
   private started = false;
   private shuttingDown = false;
+  private acpStreamsWired = false;
   private repl: readline.Interface | null = null;
   private readonly logFn: (line: string) => void;
+  private readonly botEventListener: (event: BotEvent) => void;
 
   constructor(private readonly options: BridgeOptions) {
     this.logFn = options.logger ?? ((line) => console.log(line));
+    this.botEventListener = (event: BotEvent) => this.onBotEvent(event);
     this.fallbackPlanner = new FallbackPlanner(options.config);
     this.controller =
       options.controller ??
@@ -85,13 +89,23 @@ export class AcpMinecraftBridge {
       port: options.config.daemon.port,
       token: options.config.daemon.token,
       corsOrigin: options.config.daemon.corsOrigin,
+      mcpSessionMode: options.config.mcpHttp.sessionMode,
+      mcpFixedSessionId: options.config.mcpHttp.fixedSessionId,
+      geyserPrefix: options.config.mc.geyserPrefix,
       controller: this.controller,
-      telemetryProvider: () => ({ ...this.telemetry }),
+      telemetryProvider: () => ({
+        ...this.telemetry,
+        acpSessionId: this.acp.currentSessionId,
+        acpSessionResumed: this.acp.wasResumed,
+      }),
     });
     this.acp = new AcpClient({
       command: options.config.acp.agentCommand,
       args: options.config.acp.agentArgs,
       cwd: options.config.acp.sessionCwd,
+      persistSession: options.config.acp.persistSession,
+      sessionId: options.config.acp.sessionId,
+      sessionFilePath: options.config.acp.sessionFilePath,
       allowUnsafeTools: options.config.acp.allowUnsafeTools,
       promptTimeoutMs: options.config.acp.promptTimeoutMs,
       onLog: (level, msg) => {
@@ -106,75 +120,92 @@ export class AcpMinecraftBridge {
     this.started = true;
     this.shuttingDown = false;
 
-    // 1. Start local Bot Control Daemon first so MCP server can reach it immediately
-    const { url } = await this.daemon.start();
-    this.logFn(`[Daemon] Listening at ${url}`);
-    this.logFn(`[Web Panel] Open ${url}/?token=${this.daemon.token} in your browser`);
-    this.logFn(`[Web/Remote MCP] Streamable HTTP endpoint: ${url}/mcp (Bearer token or ?token=...)`);
+    try {
+      // 1. Start local Bot Control Daemon first so MCP server can reach it immediately
+      const { url } = await this.daemon.start();
+      this.logFn(`[Daemon] Listening at ${url}`);
+      this.logFn(`[Web Panel] Open ${url}/?token=${this.daemon.token} in your browser`);
+      this.logFn(`[Web/Remote MCP] Streamable HTTP endpoint: ${url}/mcp (Bearer token or ?token=...)`);
 
-    // 2. Wire Bot events -> ACP prompt queue
-    this.controller.on('bot_event', (event: BotEvent) => this.onBotEvent(event));
+      // 2. Wire Bot events -> ACP prompt queue
+      this.controller.on('bot_event', this.botEventListener);
 
-    // 3. Connect selected Minecraft backend (Mineflayer OR ModBridge WebSocket server)
-    if (this.controller instanceof ModBridgeController) {
-      await this.controller.connect();
-      this.logFn(
-        `[ModBridge] Listening for Fabric/NeoForge companion mod at ${this.controller.wsUrl}`
-      );
-      this.logFn(`[ModBridge] Auth Token: ${this.controller.token}`);
-    } else {
-      this.logFn(
-        `[MC] Connecting as "${this.options.config.mc.username}" to ${this.options.config.mc.host}:${this.options.config.mc.port} (${this.options.config.mc.auth}, profile=${this.options.config.mc.profile})...`
-      );
-      await this.controller.connect();
-      this.initialSpawnWindowOpen = true;
-      try {
-        await this.waitForInitialSpawn(6000);
-      } finally {
-        this.initialSpawnWindowOpen = false;
-      }
-    }
-
-    // 4. Spawn Gemini CLI via ACP and pass our Minecraft MCP server
-    this.wireAcpStreams();
-    const mcpServerDef = this.buildMcpServerDefinition(url, this.daemon.token);
-    await this.acp.start([mcpServerDef]);
-
-    // 5. Send bootstrap persona & world state prompt
-    const snapshot = this.controller.getSnapshot();
-    const bootstrapPrompt = buildBootstrapPrompt(this.options.config, snapshot);
-    this.logFn('[ACP] Sending bootstrap instructions to Gemini...');
-    await this.runAcpTurn(bootstrapPrompt, false);
-
-    // If the bot/mod connected while the ACP handshake/bootstrap was still in
-    // flight, deliver those events now that the session can consume them.
-    if (this.pendingConnectEvents.length > 0) {
-      const pending = this.pendingConnectEvents.splice(0);
-      if (this.controller.isConnected() && !this.shuttingDown) {
-        for (const event of pending) this.enqueueEvent(event);
-      }
-    }
-
-    // 6. Optional periodic autonomous tick
-    const tickSec = this.options.config.acp.autonomousTickSec;
-    if (tickSec > 0) {
-      this.autonomousTimer = setInterval(() => {
-        const snap = this.controller.getSnapshot();
-        if (!this.processingTurn && this.controller.isConnected() && !snap.activeTask) {
-          void this.runAcpTurn(buildAutonomousTickPrompt(snap), false);
+      // 3. Connect selected Minecraft backend (Mineflayer OR ModBridge WebSocket server)
+      if (this.controller instanceof ModBridgeController) {
+        await this.controller.connect();
+        this.logFn(
+          `[ModBridge] Listening for Fabric/NeoForge companion mod at ${this.controller.wsUrl}`
+        );
+        this.logFn(`[ModBridge] Auth Token: ${this.controller.token}`);
+      } else {
+        this.logFn(
+          `[MC] Connecting as "${this.options.config.mc.username}" to ${this.options.config.mc.host}:${this.options.config.mc.port} (${this.options.config.mc.auth}, profile=${this.options.config.mc.profile})...`
+        );
+        await this.controller.connect();
+        this.initialSpawnWindowOpen = true;
+        try {
+          await this.waitForInitialSpawn(6000);
+        } finally {
+          this.initialSpawnWindowOpen = false;
         }
-      }, tickSec * 1000);
-    }
+      }
 
-    // 7. Optional interactive terminal REPL
-    if (this.options.enableRepl) {
-      this.startRepl();
+      // 4. Spawn Gemini CLI via ACP and pass our Minecraft MCP server
+      this.wireAcpStreams();
+      const mcpServerDef = this.buildMcpServerDefinition(url, this.daemon.token);
+      const { sessionId, resumed } = await this.acp.start([mcpServerDef]);
+
+      // 5. Send bootstrap (new session) or lightweight resume sync (reused session window)
+      const snapshot = this.controller.getSnapshot();
+      const initialPrompt = resumed
+        ? buildResumePrompt(this.options.config, snapshot)
+        : buildBootstrapPrompt(this.options.config, snapshot);
+      this.logFn(
+        resumed
+          ? `[ACP] Resumed persistent session window (${sessionId}); sending reconnect sync...`
+          : `[ACP] Sending bootstrap instructions to Gemini (session=${sessionId})...`
+      );
+      await this.runAcpTurn(initialPrompt, false);
+
+      // If the bot/mod connected while the ACP handshake/bootstrap was still in
+      // flight, deliver those events now that the session can consume them.
+      if (this.pendingConnectEvents.length > 0) {
+        const pending = this.pendingConnectEvents.splice(0);
+        if (this.controller.isConnected() && !this.shuttingDown) {
+          for (const event of pending) this.enqueueEvent(event);
+        }
+      }
+
+      // 6. Optional periodic autonomous tick
+      const tickSec = this.options.config.acp.autonomousTickSec;
+      if (tickSec > 0) {
+        this.autonomousTimer = setInterval(() => {
+          const snap = this.controller.getSnapshot();
+          if (!this.processingTurn && this.controller.isConnected() && !snap.activeTask) {
+            void this.runAcpTurn(
+              buildAutonomousTickPrompt(snap, this.options.config.mc.geyserPrefix),
+              false
+            );
+          }
+        }, tickSec * 1000);
+      }
+
+      // 7. Optional interactive terminal REPL
+      if (this.options.enableRepl) {
+        this.startRepl();
+      }
+    } catch (err) {
+      // Never leave daemon/controller/listeners running if startup fails partway.
+      await this.stop();
+      throw err;
     }
   }
 
   async stop(): Promise<void> {
     this.shuttingDown = true;
+    this.controller.off('bot_event', this.botEventListener);
     this.pendingConnectEvents = [];
+    this.eventQueue = [];
     this.initialSpawnWindowOpen = false;
     if (this.debounceTimer) {
       clearTimeout(this.debounceTimer);
@@ -264,6 +295,8 @@ export class AcpMinecraftBridge {
   }
 
   private wireAcpStreams(): void {
+    if (this.acpStreamsWired) return;
+    this.acpStreamsWired = true;
     this.acp.on('update', (payload: AcpSessionUpdateParams) => {
       const u = payload.update;
       if (u.sessionUpdate === 'tool_call') {
@@ -331,17 +364,27 @@ export class AcpMinecraftBridge {
     sender: string,
     message: string
   ): Promise<void> {
-    const fast = await tryHandleFastCommand(this.controller, sender, message);
-    if (fast.handled) {
-      this.telemetry.fastCommandHits += 1;
-      this.telemetry.lastEngine = 'fast_command';
-      this.telemetry.lastLatencyMs = 0;
-      this.telemetry.lastAt = Date.now();
-      if (fast.command === 'stop') {
+    try {
+      // Invalidate stale ACP turns immediately before awaiting stopAll() so a
+      // finishing turn cannot slip through while stop is still in flight.
+      if (isStopFastCommand(message)) {
         this.invalidateInFlightTurns('0ms fast stop command');
       }
-      this.logFn(`[FastCmd][0ms] ${sender}: "${message}" -> ${fast.command}`);
-      return;
+      const fast = await tryHandleFastCommand(this.controller, sender, message, {
+        whisper: event.type === 'whisper',
+      });
+      if (fast.handled) {
+        this.telemetry.fastCommandHits += 1;
+        this.telemetry.lastEngine = 'fast_command';
+        this.telemetry.lastLatencyMs = 0;
+        this.telemetry.lastAt = Date.now();
+        this.logFn(`[FastCmd][0ms] ${sender}: "${message}" -> ${fast.command}`);
+        return;
+      }
+    } catch (err) {
+      this.logFn(
+        `[FastCmd][ERROR] ${err instanceof Error ? err.message : String(err)}`
+      );
     }
     this.enqueueEvent(event);
   }
@@ -372,7 +415,11 @@ export class AcpMinecraftBridge {
     const batch = this.eventQueue.splice(0, this.eventQueue.length);
     batch.sort((a, b) => PRIORITY_RANK[b.priority] - PRIORITY_RANK[a.priority]);
     const hasChatEvent = batch.some((e) => e.type === 'chat' || e.type === 'whisper');
-    const prompt = buildEventBatchPrompt(batch, this.controller.getSnapshot());
+    const prompt = buildEventBatchPrompt(
+      batch,
+      this.controller.getSnapshot(),
+      this.options.config.mc.geyserPrefix
+    );
     await this.runAcpTurn(prompt, hasChatEvent, batch);
   }
 

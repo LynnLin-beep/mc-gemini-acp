@@ -1,6 +1,7 @@
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import crypto from 'node:crypto';
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { BotController } from '../bot/bot-controller.js';
 import { ModBridgeController } from '../bridge/mod-bridge-controller.js';
@@ -9,9 +10,19 @@ import { BotDaemonClient } from '../daemon/client.js';
 import type { ActionResult, BotSnapshot, IBotBackend } from '../types.js';
 import { createMinecraftMcpServer } from './server.js';
 
+export type McpHttpSessionMode = 'stateful' | 'stateless';
+
 export interface McpBackendAdapter {
   getState: () => Promise<BotSnapshot>;
   callTool: (name: string, args: Record<string, unknown>) => Promise<ActionResult>;
+}
+
+export interface StreamableHttpMcpOptions {
+  corsOrigin?: string;
+  sessionMode?: McpHttpSessionMode;
+  fixedSessionId?: string;
+  maxSessions?: number;
+  geyserPrefix?: string;
 }
 
 function safeTokenEquals(a: string, b: string): boolean {
@@ -40,7 +51,7 @@ export async function handleStreamableHttpMcpRequest(
   backend: McpBackendAdapter,
   req: IncomingMessage,
   res: ServerResponse,
-  options: { corsOrigin?: string } = {}
+  options: { corsOrigin?: string; geyserPrefix?: string } = {}
 ): Promise<void> {
   applyMcpCorsHeaders(res, options.corsOrigin ?? '*');
 
@@ -71,7 +82,7 @@ export async function handleStreamableHttpMcpRequest(
     return;
   }
 
-  const server = createMinecraftMcpServer(backend);
+  const server = createMinecraftMcpServer(backend, { geyserPrefix: options.geyserPrefix });
   const transport = new StreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
     enableJsonResponse: true,
@@ -104,12 +115,214 @@ export async function handleStreamableHttpMcpRequest(
   }
 }
 
+interface ActiveMcpSession {
+  sessionId: string;
+  transport: StreamableHTTPServerTransport;
+  server: McpServer;
+  lastUsedAt: number;
+}
+
+/**
+ * Manages Streamable HTTP MCP sessions in either `stateful` mode (persistent
+ * `mcp-session-id`, GET SSE streams, DELETE teardown, optional pinned `fixedSessionId`)
+ * or `stateless` mode (per-request ephemeral transport).
+ */
+export class StreamableHttpMcpSessionManager {
+  private readonly sessions = new Map<string, ActiveMcpSession>();
+  private readonly maxSessions: number;
+
+  constructor(
+    private readonly backend: McpBackendAdapter,
+    private readonly options: StreamableHttpMcpOptions = {}
+  ) {
+    this.maxSessions = Math.max(1, options.maxSessions ?? 32);
+  }
+
+  get sessionMode(): McpHttpSessionMode {
+    return this.options.sessionMode ?? 'stateful';
+  }
+
+  get activeSessionIds(): string[] {
+    return Array.from(this.sessions.keys());
+  }
+
+  async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    applyMcpCorsHeaders(res, this.options.corsOrigin ?? '*');
+
+    const method = (req.method ?? 'GET').toUpperCase();
+    if (method === 'OPTIONS') {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+
+    if (this.sessionMode === 'stateless') {
+      await handleStreamableHttpMcpRequest(this.backend, req, res, {
+        corsOrigin: this.options.corsOrigin,
+        geyserPrefix: this.options.geyserPrefix,
+      });
+      return;
+    }
+
+    const rawHeader = req.headers['mcp-session-id'];
+    const sessionId = (Array.isArray(rawHeader) ? rawHeader[0] : rawHeader)?.trim();
+
+    if (sessionId) {
+      const existing = this.sessions.get(sessionId);
+      if (!existing) {
+        this.writeJsonRpcError(
+          res,
+          404,
+          -32001,
+          'MCP session not found or expired. Re-initialize with POST /mcp.'
+        );
+        return;
+      }
+      existing.lastUsedAt = Date.now();
+      try {
+        await existing.transport.handleRequest(req, res);
+      } catch (err) {
+        if (!res.headersSent) {
+          this.writeJsonRpcError(
+            res,
+            500,
+            -32603,
+            err instanceof Error ? err.message : String(err)
+          );
+        }
+      }
+      return;
+    }
+
+    if (method !== 'POST') {
+      this.writeJsonRpcError(
+        res,
+        400,
+        -32000,
+        'Missing mcp-session-id header. Initialize a session with POST /mcp first.'
+      );
+      return;
+    }
+
+    const fixedId = this.options.fixedSessionId?.trim();
+    if (fixedId) {
+      await this.closeSession(fixedId);
+    }
+    await this.evictIfFull();
+
+    const server = createMinecraftMcpServer(this.backend, {
+      geyserPrefix: this.options.geyserPrefix,
+    });
+    const transport = new StreamableHTTPServerTransport({
+      sessionIdGenerator: () => fixedId || crypto.randomUUID(),
+      enableJsonResponse: true,
+      onsessioninitialized: (sid) => {
+        this.sessions.set(sid, {
+          sessionId: sid,
+          transport,
+          server,
+          lastUsedAt: Date.now(),
+        });
+      },
+      onsessionclosed: (sid) => {
+        const entry = this.sessions.get(sid);
+        if (entry?.transport === transport) {
+          this.sessions.delete(sid);
+          void server.close().catch(() => undefined);
+        }
+      },
+    });
+
+    transport.onclose = () => {
+      const sid = transport.sessionId;
+      if (sid && this.sessions.get(sid)?.transport === transport) {
+        this.sessions.delete(sid);
+      }
+      void server.close().catch(() => undefined);
+    };
+
+    try {
+      await server.connect(transport);
+      await transport.handleRequest(req, res);
+    } catch (err) {
+      if (!res.headersSent) {
+        this.writeJsonRpcError(
+          res,
+          500,
+          -32603,
+          err instanceof Error ? err.message : String(err)
+        );
+      }
+    } finally {
+      // Clean up uninitialized transports (e.g., rejected non-initialize POST without session ID)
+      const sid = transport.sessionId;
+      if (!sid || this.sessions.get(sid)?.transport !== transport) {
+        void transport.close().catch(() => undefined);
+        void server.close().catch(() => undefined);
+      }
+    }
+  }
+
+  async closeAll(): Promise<void> {
+    const entries = Array.from(this.sessions.values());
+    this.sessions.clear();
+    await Promise.allSettled(
+      entries.map(async (entry) => {
+        await entry.transport.close().catch(() => undefined);
+        await entry.server.close().catch(() => undefined);
+      })
+    );
+  }
+
+  private async closeSession(sessionId: string): Promise<void> {
+    const existing = this.sessions.get(sessionId);
+    if (!existing) return;
+    this.sessions.delete(sessionId);
+    await existing.transport.close().catch(() => undefined);
+    await existing.server.close().catch(() => undefined);
+  }
+
+  private async evictIfFull(): Promise<void> {
+    while (this.sessions.size >= this.maxSessions) {
+      let oldest: ActiveMcpSession | null = null;
+      for (const entry of this.sessions.values()) {
+        if (!oldest || entry.lastUsedAt < oldest.lastUsedAt) {
+          oldest = entry;
+        }
+      }
+      if (!oldest) break;
+      await this.closeSession(oldest.sessionId);
+    }
+  }
+
+  private writeJsonRpcError(
+    res: ServerResponse,
+    status: number,
+    code: number,
+    message: string
+  ): void {
+    const body = JSON.stringify({
+      jsonrpc: '2.0',
+      error: { code, message },
+      id: null,
+    });
+    res.writeHead(status, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Content-Length': Buffer.byteLength(body),
+    });
+    res.end(body);
+  }
+}
+
 export interface McpHttpServerStartOptions {
   mode: 'daemon' | 'embedded';
   host: string;
   port: number;
   token: string;
   corsOrigin?: string;
+  sessionMode?: McpHttpSessionMode;
+  fixedSessionId?: string;
+  geyserPrefix?: string;
   daemonUrl?: string;
   daemonToken?: string;
   config?: AppConfig;
@@ -160,8 +373,22 @@ export async function startMcpHttpServer(options: McpHttpServerStartOptions): Pr
     };
   }
 
+  const sessionManager = new StreamableHttpMcpSessionManager(backend, {
+    corsOrigin: options.corsOrigin,
+    sessionMode: options.sessionMode ?? 'stateful',
+    fixedSessionId: options.fixedSessionId,
+    geyserPrefix: options.geyserPrefix ?? options.config?.mc.geyserPrefix,
+  });
+
   const server = http.createServer((req, res) => {
-    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    let url: URL;
+    try {
+      url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    } catch {
+      res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: false, message: 'Malformed request URL' }));
+      return;
+    }
     applyMcpCorsHeaders(res, options.corsOrigin ?? '*');
 
     if ((req.method ?? '').toUpperCase() === 'OPTIONS') {
@@ -171,7 +398,13 @@ export async function startMcpHttpServer(options: McpHttpServerStartOptions): Pr
     }
 
     if (url.pathname === '/health') {
-      const payload = JSON.stringify({ ok: true, transport: 'streamable-http-mcp', endpoint: '/mcp' });
+      const payload = JSON.stringify({
+        ok: true,
+        transport: 'streamable-http-mcp',
+        endpoint: '/mcp',
+        sessionMode: sessionManager.sessionMode,
+        activeSessions: sessionManager.activeSessionIds.length,
+      });
       res.writeHead(200, {
         'Content-Type': 'application/json; charset=utf-8',
         'Content-Length': Buffer.byteLength(payload),
@@ -200,7 +433,7 @@ export async function startMcpHttpServer(options: McpHttpServerStartOptions): Pr
     }
 
     if (url.pathname === '/mcp' || url.pathname === '/') {
-      void handleStreamableHttpMcpRequest(backend, req, res, { corsOrigin: options.corsOrigin });
+      void sessionManager.handleRequest(req, res);
       return;
     }
 
@@ -222,7 +455,11 @@ export async function startMcpHttpServer(options: McpHttpServerStartOptions): Pr
     url: `http://${options.host}:${boundPort}/mcp`,
     port: boundPort,
     close: async () => {
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await sessionManager.closeAll();
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        server.closeAllConnections?.();
+      });
       if (embeddedController && !options.controller) {
         await embeddedController.disconnect();
       }

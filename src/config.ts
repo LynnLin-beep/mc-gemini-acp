@@ -75,6 +75,9 @@ const ConfigSchema = z.object({
     agentCommand: z.string().min(1).default('gemini'),
     agentArgs: z.array(z.string()).default(['--acp']),
     sessionCwd: z.string().min(1).default(process.cwd()),
+    persistSession: boolFromEnv(true),
+    sessionId: optionalTrimmed,
+    sessionFilePath: z.string().min(1),
     allowUnsafeTools: boolFromEnv(false),
     autoChatFallback: boolFromEnv(true),
     autonomousTickSec: intFromEnv(0, 0, 3600),
@@ -103,6 +106,8 @@ const ConfigSchema = z.object({
     host: z.string().min(1).default('127.0.0.1'),
     port: intFromEnv(38477, 0, 65535),
     corsOrigin: z.string().default('*'),
+    sessionMode: z.enum(['stateful', 'stateless']).default('stateful'),
+    fixedSessionId: optionalTrimmed,
   }),
   memoryPath: z.string().min(1),
 });
@@ -131,12 +136,17 @@ export interface CliOverrides {
   agentCommand?: string;
   agentArgs?: string[];
   sessionCwd?: string;
+  persistSession?: boolean;
+  sessionId?: string;
+  sessionFilePath?: string;
   daemonHost?: string;
   daemonPort?: number;
   daemonToken?: string;
   mcpHttpHost?: string;
   mcpHttpPort?: number;
   mcpCorsOrigin?: string;
+  mcpSessionMode?: 'stateful' | 'stateless';
+  mcpFixedSessionId?: string;
   autonomousTickSec?: number;
   allowUnsafeTools?: boolean;
   persona?: string;
@@ -194,6 +204,16 @@ export function loadConfig(overrides: CliOverrides = {}): AppConfig {
         ? path.join(resolvedCwd, '.mc-auth-cache')
         : undefined;
 
+  const resolvedMemoryPath =
+    overrides.memoryPath ??
+    env.BOT_MEMORY_PATH ??
+    path.join(resolvedCwd, 'memory.json');
+  const resolvedSessionFilePath =
+    overrides.sessionFilePath ??
+    (env.ACP_SESSION_FILE && env.ACP_SESSION_FILE.trim().length > 0
+      ? path.resolve(env.ACP_SESSION_FILE.trim())
+      : path.join(path.dirname(path.resolve(resolvedMemoryPath)), '.mc-acp-session.json'));
+
   return ConfigSchema.parse({
     backend:
       overrides.backend ??
@@ -240,6 +260,9 @@ export function loadConfig(overrides: CliOverrides = {}): AppConfig {
       agentCommand: overrides.agentCommand ?? env.ACP_AGENT_COMMAND ?? 'gemini',
       agentArgs: overrides.agentArgs ?? splitArgs(env.ACP_AGENT_ARGS),
       sessionCwd: resolvedCwd,
+      persistSession: overrides.persistSession ?? env.ACP_PERSIST_SESSION ?? true,
+      sessionId: overrides.sessionId ?? env.ACP_SESSION_ID,
+      sessionFilePath: resolvedSessionFilePath,
       allowUnsafeTools: overrides.allowUnsafeTools ?? env.ACP_ALLOW_UNSAFE_TOOLS ?? false,
       autoChatFallback: env.ACP_AUTO_CHAT_FALLBACK ?? true,
       autonomousTickSec: overrides.autonomousTickSec ?? env.ACP_AUTONOMOUS_TICK_SEC ?? 0,
@@ -267,10 +290,12 @@ export function loadConfig(overrides: CliOverrides = {}): AppConfig {
       host: overrides.mcpHttpHost ?? env.MCP_HTTP_HOST ?? '127.0.0.1',
       port: overrides.mcpHttpPort ?? env.MCP_HTTP_PORT ?? 38477,
       corsOrigin: overrides.mcpCorsOrigin ?? env.MCP_CORS_ORIGIN ?? '*',
+      sessionMode:
+        overrides.mcpSessionMode ??
+        (env.MCP_HTTP_SESSION_MODE as 'stateful' | 'stateless' | undefined) ??
+        'stateful',
+      fixedSessionId: overrides.mcpFixedSessionId ?? env.MCP_HTTP_SESSION_ID,
     },
-    memoryPath:
-      overrides.memoryPath ??
-      env.BOT_MEMORY_PATH ??
-      path.join(resolvedCwd, 'memory.json'),
+    memoryPath: resolvedMemoryPath,
   });
 }

@@ -119,11 +119,23 @@ export const CONTROL_PANEL_HTML = `<!doctype html>
 
   <script>
     const qs = new URLSearchParams(location.search);
-    if (qs.get('token')) localStorage.setItem('mc_acp_token', qs.get('token'));
+    if (qs.get('token')) {
+      localStorage.setItem('mc_acp_token', qs.get('token'));
+      history.replaceState(null, '', location.pathname);
+    }
     let token = localStorage.getItem('mc_acp_token') || '';
     let es = null;
+    let pollTimer = null;
 
-    function showAuth() { document.getElementById('authOverlay').style.display = 'flex'; }
+    function stopLiveConnections() {
+      if (es) { es.close(); es = null; }
+      if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+    }
+
+    function showAuth() {
+      stopLiveConnections();
+      document.getElementById('authOverlay').style.display = 'flex';
+    }
     function hideAuth() { document.getElementById('authOverlay').style.display = 'none'; }
     function saveToken() {
       token = document.getElementById('tokenInput').value.trim();
@@ -135,7 +147,6 @@ export const CONTROL_PANEL_HTML = `<!doctype html>
     function clearToken() {
       localStorage.removeItem('mc_acp_token');
       token = '';
-      if (es) es.close();
       showAuth();
     }
 
@@ -190,7 +201,10 @@ export const CONTROL_PANEL_HTML = `<!doctype html>
       [10, 20, 32].forEach(r => { ctx.beginPath(); ctx.arc(cx, cy, r * scale, 0, Math.PI * 2); ctx.stroke(); });
 
       const origin = state.position || { x: 0, z: 0 };
+      const normDim = (d) => String(d || 'overworld').replace(/^minecraft:/, '').toLowerCase();
+      const curDim = normDim(state.dimension);
       const dot = (x, z, color, label) => {
+        if (!Number.isFinite(x) || !Number.isFinite(z)) return;
         const px = cx + (x - origin.x) * scale;
         const py = cy + (z - origin.z) * scale;
         ctx.fillStyle = color;
@@ -198,10 +212,10 @@ export const CONTROL_PANEL_HTML = `<!doctype html>
         if (label) { ctx.fillStyle = '#cbd5e1'; ctx.font = '11px sans-serif'; ctx.fillText(label, px + 6, py + 4); }
       };
 
-      (state.sharedChests || []).forEach(ch => dot(ch.x, ch.z, '#f5b942', ch.category));
-      (state.waypoints || []).forEach(wp => dot(wp.x, wp.z, '#46d18a', wp.name));
-      (state.nearbyHostiles || []).forEach(m => dot(m.position.x, m.position.z, '#f06277', m.name));
-      (state.nearbyPlayers || []).forEach(p => dot(p.position.x, p.position.z, '#5fa8ff', p.name));
+      (state.sharedChests || []).filter(ch => normDim(ch.dimension) === curDim).forEach(ch => dot(ch.x, ch.z, '#f5b942', ch.category));
+      (state.waypoints || []).filter(wp => normDim(wp.dimension) === curDim).forEach(wp => dot(wp.x, wp.z, '#46d18a', wp.name));
+      (state.nearbyHostiles || []).forEach(m => m && m.position && dot(m.position.x, m.position.z, '#f06277', m.name));
+      (state.nearbyPlayers || []).forEach(p => p && p.position && dot(p.position.x, p.position.z, '#5fa8ff', p.name));
 
       ctx.fillStyle = '#ffffff';
       ctx.beginPath(); ctx.arc(cx, cy, 5.5, 0, Math.PI * 2); ctx.fill();
@@ -253,9 +267,9 @@ export const CONTROL_PANEL_HTML = `<!doctype html>
     }
 
     function boot() {
+      stopLiveConnections();
       if (!token) { showAuth(); return; }
       refresh().catch(() => {});
-      if (es) es.close();
       es = new EventSource('/events?token=' + encodeURIComponent(token));
       es.addEventListener('bot_event', (e) => {
         try {
@@ -264,7 +278,7 @@ export const CONTROL_PANEL_HTML = `<!doctype html>
           refresh().catch(() => {});
         } catch {}
       });
-      setInterval(() => { if (token) refresh().catch(() => {}); }, 4000);
+      pollTimer = setInterval(() => { if (token) refresh().catch(() => {}); }, 4000);
     }
     boot();
   </script>

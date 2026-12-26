@@ -93,6 +93,8 @@ export class ModBridgeController extends EventEmitter implements IBotBackend {
       unreachableTargets: this.memory.getActiveUnreachableTargets(),
       recentChat: this.memory.getRecentChat(12),
       waypoints: this.memory.listWaypoints(),
+      notes: this.memory.getNotes(12),
+      episodes: this.memory.getEpisodes(8),
     };
   }
 
@@ -114,6 +116,7 @@ export class ModBridgeController extends EventEmitter implements IBotBackend {
     this.activePeer = null;
     this.latestState.connected = false;
     await this.wsServer.stop();
+    await this.memory.flush();
   }
 
   async stopAll(): Promise<ActionResult> {
@@ -137,7 +140,7 @@ export class ModBridgeController extends EventEmitter implements IBotBackend {
       return {
         ok: true,
         message: args.compact
-          ? formatSnapshotCompact(snap)
+          ? formatSnapshotCompact(snap, this.config.mc.geyserPrefix)
           : `Mod bridge state for ${snap.username} (connected=${snap.connected}, loader=${snap.modLoader}).`,
         data: snap,
       };

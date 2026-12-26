@@ -310,6 +310,8 @@ export function buildBotSnapshot(params: {
       modes: { ...modes },
       recentChat: memory.getRecentChat(10),
       waypoints: memory.listWaypoints(),
+      notes: memory.getNotes(12),
+      episodes: memory.getEpisodes(8),
     };
   }
 
@@ -357,10 +359,12 @@ export function buildBotSnapshot(params: {
     modes: { ...modes },
     recentChat: memory.getRecentChat(12),
     waypoints: memory.listWaypoints(),
+    notes: memory.getNotes(12),
+    episodes: memory.getEpisodes(8),
   };
 }
 
-export function formatSnapshotCompact(snapshot: BotSnapshot): string {
+export function formatSnapshotCompact(snapshot: BotSnapshot, geyserPrefix = '.'): string {
   if (!snapshot.connected) {
     return `[Minecraft 状态] 未连接到服务器 (username=${snapshot.username})`;
   }
@@ -378,7 +382,7 @@ export function formatSnapshotCompact(snapshot: BotSnapshot): string {
       : snapshot.nearbyPlayers
           .map(
             (e) =>
-              `${e.name}${isGeyserBedrockPlayer(e.name) ? '[BE]' : ''}(${e.distance}m @ ${Math.round(e.position.x)},${Math.round(e.position.y)},${Math.round(e.position.z)})`
+              `${e.name}${isGeyserBedrockPlayer(e.name, geyserPrefix) ? '[BE]' : ''}(${e.distance}m @ ${Math.round(e.position.x)},${Math.round(e.position.y)},${Math.round(e.position.z)})`
           )
           .join(', ');
   const hostilesText =

@@ -19,20 +19,34 @@ const GEAR_RE = /^(?:穿甲|换装|装备|gear)[!！。.～~]*$/i;
  * Handles crisp high-frequency operational commands instantly without spending an LLM turn;
  * leaves conversational or complex requests to Gemini ACP.
  */
+export function isStopFastCommand(rawMessage: string): boolean {
+  const msg = rawMessage.trim();
+  return Boolean(msg && msg.length <= 24 && STOP_RE.test(msg));
+}
+
 export async function tryHandleFastCommand(
   backend: IBotBackend,
   sender: string,
-  rawMessage: string
+  rawMessage: string,
+  options: { whisper?: boolean } = {}
 ): Promise<FastCommandResult> {
   const msg = rawMessage.trim();
   if (!msg || msg.length > 24) {
     return { handled: false };
   }
 
+  const replyToSender = async (text: string): Promise<void> => {
+    if (options.whisper) {
+      await backend.executeTool('mc_whisper', { username: sender, message: text }).catch(() => undefined);
+    } else {
+      await backend.sendChat(text).catch(() => undefined);
+    }
+  };
+
   if (STOP_RE.test(msg)) {
     await backend.stopAll();
     const reply = '好的，停下来原地待命啦！';
-    await backend.sendChat(reply).catch(() => undefined);
+    await replyToSender(reply);
     return { handled: true, command: 'stop', reply };
   }
 
@@ -43,7 +57,7 @@ export async function tryHandleFastCommand(
       targetPlayer: sender,
     });
     const reply = res.ok ? `来啦！马上跟紧 ${sender}～` : `开启跟随失败：${res.message}`;
-    await backend.sendChat(reply).catch(() => undefined);
+    await replyToSender(reply);
     return { handled: true, command: 'follow', reply };
   }
 
@@ -54,7 +68,7 @@ export async function tryHandleFastCommand(
       guardRadius: 12,
     });
     const reply = res.ok ? '进入守卫模式，这片交给我看护！' : `守卫模式启动失败：${res.message}`;
-    await backend.sendChat(reply).catch(() => undefined);
+    await replyToSender(reply);
     return { handled: true, command: 'guard', reply };
   }
 
@@ -69,28 +83,28 @@ export async function tryHandleFastCommand(
             .join(', ');
     const planText = snap.activePlan ? ` | 计划:${snap.activePlan.goal}` : '';
     const reply = `HP:${snap.health}/20 饱食:${snap.food}/20 坐标:(${Math.round(snap.position.x)},${Math.round(snap.position.y)},${Math.round(snap.position.z)}) | ${topItems}${planText}`;
-    await backend.sendChat(reply).catch(() => undefined);
+    await replyToSender(reply);
     return { handled: true, command: 'status', reply };
   }
 
   if (STORE_RE.test(msg)) {
     const res = await backend.executeTool('mc_store_shared', { radius: 24 });
     const reply = res.ok ? `整理完毕：${res.message.slice(0, 140)}` : `暂时存不了：${res.message.slice(0, 140)}`;
-    await backend.sendChat(reply).catch(() => undefined);
+    await replyToSender(reply);
     return { handled: true, command: 'store', reply };
   }
 
   if (SLEEP_RE.test(msg)) {
     const res = await backend.executeTool('mc_sleep', {});
     const reply = res.ok ? '找到床啦，晚安～' : `睡不着：${res.message.slice(0, 120)}`;
-    await backend.sendChat(reply).catch(() => undefined);
+    await replyToSender(reply);
     return { handled: true, command: 'sleep', reply };
   }
 
   if (GEAR_RE.test(msg)) {
     const res = await backend.executeTool('mc_equip_best_gear', {});
     const reply = res.ok ? `换好最强装备啦：${res.message}` : `换装失败：${res.message}`;
-    await backend.sendChat(reply).catch(() => undefined);
+    await replyToSender(reply);
     return { handled: true, command: 'gear', reply };
   }
 

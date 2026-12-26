@@ -1280,9 +1280,12 @@ export class BotSkills {
         return { ok: false, message: `No "${inputDef.name}" in inventory to smelt.` };
       }
 
+      const invItems = bot.inventory.items();
       const fuelItem = fuelName
-        ? bot.inventory.items().find((i) => i.name === fuelName.trim().toLowerCase())
-        : bot.inventory.items().find((i) => FUEL_PREFERENCE.includes(i.name));
+        ? invItems.find((i) => i.name === fuelName.trim().toLowerCase())
+        : FUEL_PREFERENCE.map((name) => invItems.find((i) => i.name === name)).find(
+            (hit): hit is Item => Boolean(hit)
+          );
 
       if (!fuelItem) {
         return {
@@ -1291,11 +1294,13 @@ export class BotSkills {
         };
       }
 
-      await this.gotoGoal(
-        bot,
-        new goals.GoalNear(furnaceBlock.position.x, furnaceBlock.position.y, furnaceBlock.position.z, 2),
-        signal
-      );
+      if (bot.entity.position.distanceTo(furnaceBlock.position) > 3.5) {
+        await this.gotoGoal(
+          bot,
+          new goals.GoalNear(furnaceBlock.position.x, furnaceBlock.position.y, furnaceBlock.position.z, 2),
+          signal
+        );
+      }
 
       const furnace = await bot.openFurnace(furnaceBlock);
       try {
@@ -1386,6 +1391,29 @@ export class BotSkills {
     const container = await bot.openContainer(block);
     try {
       const items = container.containerItems().map((i) => ({ name: i.name, count: i.count, slot: i.slot }));
+      // Keep registered shared-chest cache accurate if a player modified this chest externally.
+      const dimension = String(bot.game?.dimension ?? 'overworld');
+      const registered = this.ctx.memory
+        .listSharedChests(dimension)
+        .find(
+          (c) =>
+            c.x === Math.floor(block.position.x) &&
+            c.y === Math.floor(block.position.y) &&
+            c.z === Math.floor(block.position.z)
+        );
+      if (registered) {
+        const summary: Record<string, number> = {};
+        for (const it of items) {
+          summary[it.name] = (summary[it.name] ?? 0) + it.count;
+        }
+        await this.ctx.memory.upsertSharedChest({
+          x: registered.x,
+          y: registered.y,
+          z: registered.z,
+          dimension: registered.dimension,
+          items: summary,
+        });
+      }
       return {
         ok: true,
         message: `Chest at (${block.position.x}, ${block.position.y}, ${block.position.z}) contains ${items.length} stack(s).`,
@@ -2095,28 +2123,45 @@ export class BotSkills {
         }
 
         const stored: string[] = [];
+        const skippedFull: string[] = [];
         for (const item of bot.inventory.items()) {
           throwIfAborted(signal);
           if (isProtectedPersonalItem(item.name)) continue;
           const cat = classifyItemCategory(item.name);
-          const targetChest =
-            chests.find((c) => c.category === cat) ??
-            chests.find((c) => c.category === 'misc') ??
-            chests[0];
-          const res = await this.chestTransfer('deposit', item.name, item.count, targetChest);
-          if (res.ok) {
-            stored.push(`${item.name}x${item.count}->[${targetChest.category}]`);
-            // chestTransfer() updates the registered chest registry itself.
+          // Try matching category chests first, then misc chests, then any remaining nearby chest.
+          const orderedChests = [
+            ...chests.filter((c) => c.category === cat),
+            ...chests.filter((c) => c.category === 'misc' && c.category !== cat),
+            ...chests.filter((c) => c.category !== cat && c.category !== 'misc'),
+          ];
+          let deposited = false;
+          for (const targetChest of orderedChests) {
+            throwIfAborted(signal);
+            try {
+              const res = await this.chestTransfer('deposit', item.name, item.count, targetChest);
+              if (res.ok) {
+                stored.push(`${item.name}x${item.count}->[${targetChest.category}]`);
+                deposited = true;
+                break;
+              }
+            } catch {
+              // Target chest may be full or temporarily unreachable; fall back to next chest.
+            }
+          }
+          if (!deposited) {
+            skippedFull.push(`${item.name}x${item.count}`);
           }
         }
 
         return {
-          ok: true,
+          ok: stored.length > 0 || skippedFull.length === 0,
           message:
             stored.length > 0
-              ? `Sorted and stored ${stored.length} stack(s) into shared chests: ${stored.join(', ')}`
-              : 'No surplus non-essential items to store (personal tools, armor, and food were kept).',
-          data: { stored },
+              ? `Sorted and stored ${stored.length} stack(s) into shared chests: ${stored.join(', ')}${skippedFull.length > 0 ? ` (skipped full: ${skippedFull.join(', ')})` : ''}`
+              : skippedFull.length > 0
+                ? `Could not deposit items (nearby shared chests appear full): ${skippedFull.join(', ')}`
+                : 'No surplus non-essential items to store (personal tools, armor, and food were kept).',
+          data: { stored, skippedFull },
         };
       }
     );

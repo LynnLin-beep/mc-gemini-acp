@@ -181,6 +181,8 @@ export interface BotSnapshot {
   modes: BotModesState;
   recentChat: ChatRecord[];
   waypoints: Waypoint[];
+  notes?: string[];
+  episodes?: EpisodeRecord[];
 }
 
 export interface ActionResult<T = unknown> {

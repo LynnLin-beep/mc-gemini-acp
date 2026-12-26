@@ -16,10 +16,13 @@ export interface McpServerStartOptions {
   controller?: IBotBackend;
 }
 
-export function createMinecraftMcpServer(backend: {
-  getState: () => Promise<BotSnapshot>;
-  callTool: (name: string, args: Record<string, unknown>) => Promise<ActionResult>;
-}): McpServer {
+export function createMinecraftMcpServer(
+  backend: {
+    getState: () => Promise<BotSnapshot>;
+    callTool: (name: string, args: Record<string, unknown>) => Promise<ActionResult>;
+  },
+  options: { geyserPrefix?: string } = {}
+): McpServer {
   const server = new McpServer({
     name: 'mc-gemini-acp',
     version: '1.0.0',
@@ -35,8 +38,44 @@ export function createMinecraftMcpServer(backend: {
           mimeType: 'application/json',
           text: JSON.stringify(
             {
-              summary: formatSnapshotCompact(snapshot),
+              summary: formatSnapshotCompact(snapshot, options.geyserPrefix),
               snapshot,
+            },
+            null,
+            2
+          ),
+        },
+      ],
+    };
+  });
+
+  // Expose cross-client shared persistent memory (waypoints, notes, episodes, active plan,
+  // shared chests, mood, and recent chat) so Web MCP and CLI sessions share one continuous context.
+  server.resource('minecraft-memory', 'minecraft://memory', async (uri) => {
+    const snapshot = await backend.getState();
+    return {
+      contents: [
+        {
+          uri: uri.href,
+          mimeType: 'application/json',
+          text: JSON.stringify(
+            {
+              continuityHint:
+                'Shared persistent Minecraft memory synced across ACP, CLI MCP, and Web Streamable HTTP MCP. Continue seamlessly from this context without re-introducing yourself.',
+              bot: {
+                username: snapshot.username,
+                connected: snapshot.connected,
+                dimension: snapshot.dimension,
+                position: snapshot.position,
+                activeTask: snapshot.activeTask,
+                mood: snapshot.mood,
+              },
+              activePlan: snapshot.activePlan,
+              waypoints: snapshot.waypoints,
+              sharedChests: snapshot.sharedChests,
+              notes: snapshot.notes,
+              episodes: snapshot.episodes,
+              recentChat: snapshot.recentChat,
             },
             null,
             2
@@ -115,7 +154,9 @@ export async function startMcpStdioServer(options: McpServerStartOptions): Promi
     };
   }
 
-  const server = createMinecraftMcpServer(backend);
+  const server = createMinecraftMcpServer(backend, {
+    geyserPrefix: options.config?.mc.geyserPrefix,
+  });
   const transport = new StdioServerTransport();
   await server.connect(transport);
 

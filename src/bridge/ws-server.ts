@@ -37,6 +37,8 @@ function encodeServerFrame(opcode: number, payload: Buffer): Buffer {
 export class WsPeer extends EventEmitter {
   private buffer = Buffer.alloc(0);
   private fragmentedChunks: Buffer[] = [];
+  private fragmentedBytes = 0;
+  private inTextMessage = false;
   private closed = false;
 
   constructor(
@@ -60,7 +62,11 @@ export class WsPeer extends EventEmitter {
 
   sendText(text: string): void {
     if (!this.isOpen()) return;
-    this.socket.write(encodeServerFrame(0x1, Buffer.from(text, 'utf8')));
+    try {
+      this.socket.write(encodeServerFrame(0x1, Buffer.from(text, 'utf8')));
+    } catch {
+      this.markClosed();
+    }
   }
 
   sendJson(obj: unknown): void {
@@ -69,7 +75,11 @@ export class WsPeer extends EventEmitter {
 
   ping(): void {
     if (!this.isOpen()) return;
-    this.socket.write(encodeServerFrame(0x9, Buffer.alloc(0)));
+    try {
+      this.socket.write(encodeServerFrame(0x9, Buffer.alloc(0)));
+    } catch {
+      this.markClosed();
+    }
   }
 
   close(code = 1000, reason = ''): void {
@@ -149,7 +159,12 @@ export class WsPeer extends EventEmitter {
       }
       if (opcode === 0x9) {
         if (this.isOpen()) {
-          this.socket.write(encodeServerFrame(0xA, rawPayload));
+          try {
+            this.socket.write(encodeServerFrame(0xA, rawPayload));
+          } catch {
+            this.markClosed();
+            return;
+          }
         }
         continue;
       }
@@ -158,11 +173,40 @@ export class WsPeer extends EventEmitter {
         continue;
       }
 
-      if (opcode === 0x1 || opcode === 0x0) {
+      if (opcode === 0x1) {
+        if (this.inTextMessage) {
+          this.close(1002, 'Unexpected text frame while fragmented message in progress');
+          return;
+        }
+        if (fin) {
+          this.emit('message', rawPayload.toString('utf8'));
+        } else {
+          this.inTextMessage = true;
+          this.fragmentedChunks = [rawPayload];
+          this.fragmentedBytes = rawPayload.length;
+        }
+        continue;
+      }
+
+      if (opcode === 0x0) {
+        if (!this.inTextMessage) {
+          this.close(1002, 'Unexpected continuation frame');
+          return;
+        }
+        this.fragmentedBytes += rawPayload.length;
+        if (this.fragmentedBytes > MAX_FRAME_BYTES) {
+          this.fragmentedChunks = [];
+          this.fragmentedBytes = 0;
+          this.inTextMessage = false;
+          this.close(1009, 'Fragmented message too large');
+          return;
+        }
         this.fragmentedChunks.push(rawPayload);
         if (fin) {
           const full = Buffer.concat(this.fragmentedChunks).toString('utf8');
           this.fragmentedChunks = [];
+          this.fragmentedBytes = 0;
+          this.inTextMessage = false;
           this.emit('message', full);
         }
       }
@@ -203,7 +247,14 @@ export class SimpleWsServer extends EventEmitter {
 
   async start(): Promise<{ wsUrl: string; port: number }> {
     this.httpServer = http.createServer((req, res) => {
-      const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+      let url: URL;
+      try {
+        url = new URL(req.url ?? '/', 'http://127.0.0.1');
+      } catch {
+        res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Bad Request');
+        return;
+      }
       if (req.method === 'GET' && url.pathname === '/health') {
         const body = JSON.stringify({
           ok: true,
@@ -274,7 +325,14 @@ export class SimpleWsServer extends EventEmitter {
   }
 
   private handleUpgrade(req: IncomingMessage, socket: Socket, head: Buffer): void {
-    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    let url: URL;
+    try {
+      url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    } catch {
+      socket.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
     if (!this.isAuthorized(req, url)) {
       socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
       socket.destroy();

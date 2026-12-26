@@ -138,7 +138,7 @@ public final class McGeminiNeoForgeBridge {
         pos.addProperty("z", Math.round(player.getZ() * 100.0) / 100.0);
         state.add("position", pos);
 
-        ItemStack held = player.getMainHandStack();
+        ItemStack held = player.getMainHandItem();
         if (!held.isEmpty()) {
             state.addProperty("heldItem", BuiltInRegistries.ITEM.getKey(held.getItem()).toString());
         }

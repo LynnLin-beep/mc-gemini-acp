@@ -2,7 +2,11 @@ import crypto from 'node:crypto';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { listToolMetadata, validateToolInput } from '../bot/tool-registry.js';
-import { applyMcpCorsHeaders, handleStreamableHttpMcpRequest } from '../mcp/http-handler.js';
+import {
+  applyMcpCorsHeaders,
+  StreamableHttpMcpSessionManager,
+  type McpHttpSessionMode,
+} from '../mcp/http-handler.js';
 import type { BotEvent, IBotBackend } from '../types.js';
 import { CONTROL_PANEL_HTML } from './panel-html.js';
 
@@ -11,6 +15,9 @@ export interface BotDaemonOptions {
   port: number;
   token: string;
   corsOrigin?: string;
+  mcpSessionMode?: McpHttpSessionMode;
+  mcpFixedSessionId?: string;
+  geyserPrefix?: string;
   controller: IBotBackend;
   telemetryProvider?: () => Record<string, unknown>;
 }
@@ -76,9 +83,22 @@ export class BotDaemonServer {
   private heartbeatTimer: NodeJS.Timeout | null = null;
   private boundPort: number;
   private readonly eventListener: (event: BotEvent) => void;
+  private readonly mcpManager: StreamableHttpMcpSessionManager;
 
   constructor(private readonly options: BotDaemonOptions) {
     this.boundPort = options.port;
+    this.mcpManager = new StreamableHttpMcpSessionManager(
+      {
+        getState: async () => this.options.controller.getSnapshot(),
+        callTool: (name, args) => this.options.controller.executeTool(name, args),
+      },
+      {
+        corsOrigin: options.corsOrigin,
+        sessionMode: options.mcpSessionMode ?? 'stateful',
+        fixedSessionId: options.mcpFixedSessionId,
+        geyserPrefix: options.geyserPrefix,
+      }
+    );
     this.eventListener = (event: BotEvent) => {
       const data = `event: bot_event\ndata: ${JSON.stringify(event)}\n\n`;
       for (const client of this.sseClients) {
@@ -144,12 +164,15 @@ export class BotDaemonServer {
       }
     }
     this.sseClients.clear();
+    await this.mcpManager.closeAll();
 
     if (this.server) {
-      await new Promise<void>((resolve) => {
-        this.server!.close(() => resolve());
-      });
+      const srv = this.server;
       this.server = null;
+      await new Promise<void>((resolve) => {
+        srv.close(() => resolve());
+        srv.closeAllConnections?.();
+      });
     }
   }
 
@@ -167,7 +190,13 @@ export class BotDaemonServer {
   }
 
   private async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    let url: URL;
+    try {
+      url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    } catch {
+      sendJson(res, 400, { ok: false, message: 'Malformed request URL', errorCode: 'BAD_REQUEST' });
+      return;
+    }
     const method = (req.method ?? 'GET').toUpperCase();
     const pathname = url.pathname;
 
@@ -197,17 +226,9 @@ export class BotDaemonServer {
       return;
     }
 
-    // Standard Streamable HTTP Remote/Web MCP endpoint (POST /mcp)
+    // Standard Streamable HTTP Remote/Web MCP endpoint (POST/GET/DELETE /mcp)
     if (pathname === '/mcp') {
-      await handleStreamableHttpMcpRequest(
-        {
-          getState: async () => this.options.controller.getSnapshot(),
-          callTool: (name, args) => this.options.controller.executeTool(name, args),
-        },
-        req,
-        res,
-        { corsOrigin: this.options.corsOrigin }
-      );
+      await this.mcpManager.handleRequest(req, res);
       return;
     }
 
@@ -219,6 +240,8 @@ export class BotDaemonServer {
           connected: snap.connected,
           username: snap.username,
           activeTask: snap.activeTask,
+          mcpSessionMode: this.mcpManager.sessionMode,
+          activeMcpSessions: this.mcpManager.activeSessionIds.length,
         });
         return;
       }
@@ -226,7 +249,11 @@ export class BotDaemonServer {
       if (method === 'GET' && pathname === '/telemetry') {
         sendJson(res, 200, {
           ok: true,
-          telemetry: this.options.telemetryProvider?.() ?? {},
+          telemetry: {
+            ...(this.options.telemetryProvider?.() ?? {}),
+            mcpSessionMode: this.mcpManager.sessionMode,
+            activeMcpSessions: this.mcpManager.activeSessionIds.length,
+          },
         });
         return;
       }
@@ -242,7 +269,13 @@ export class BotDaemonServer {
       }
 
       if (method === 'POST' && pathname.startsWith('/tools/')) {
-        const toolName = decodeURIComponent(pathname.slice('/tools/'.length));
+        let toolName: string;
+        try {
+          toolName = decodeURIComponent(pathname.slice('/tools/'.length));
+        } catch {
+          sendJson(res, 400, { ok: false, message: 'Invalid percent-encoding in tool name', errorCode: 'BAD_REQUEST' });
+          return;
+        }
         const body = await readJsonBody(req);
         const validated = validateToolInput(toolName, body);
         if (!validated.ok) {

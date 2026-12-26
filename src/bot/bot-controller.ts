@@ -85,6 +85,7 @@ export class BotController extends EventEmitter implements IBotBackend {
   private shuttingDown = false;
   private reconnectTimer: NodeJS.Timeout | null = null;
   private reflexTimer: NodeJS.Timeout | null = null;
+  private reflexRunning = false;
   private autoLoginTimer: NodeJS.Timeout | null = null;
   private bodyLanguage: BodyLanguageHandle | null = null;
   private eventChatter: EventChatterHandle | null = null;
@@ -219,6 +220,7 @@ export class BotController extends EventEmitter implements IBotBackend {
       this.bot = null;
     }
     this.connected = false;
+    await this.memory.flush();
   }
 
   private handleMsaCode(data: MsaCodeData): void {
@@ -558,8 +560,10 @@ export class BotController extends EventEmitter implements IBotBackend {
   }
 
   private async runReflexTick(): Promise<void> {
+    if (this.reflexRunning) return;
     const bot = this.bot;
     if (!bot || !this.connected || !bot.entity?.position) return;
+    this.reflexRunning = true;
 
     try {
       if (this.modes.auto_eat && !this.taskManager.getActiveTask()) {
@@ -640,6 +644,8 @@ export class BotController extends EventEmitter implements IBotBackend {
       }
     } catch {
       // Never crash reflex loop
+    } finally {
+      this.reflexRunning = false;
     }
   }
 

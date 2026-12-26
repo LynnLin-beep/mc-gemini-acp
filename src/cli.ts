@@ -79,12 +79,17 @@ function toOverrides(flags: Record<string, string | boolean>): CliOverrides {
     agentCommand: str('agent-cmd'),
     agentArgs: agentArgsRaw ? splitArgs(agentArgsRaw) : undefined,
     sessionCwd: str('cwd'),
+    persistSession: flags['no-persist-session'] === true ? false : undefined,
+    sessionId: str('session-id'),
+    sessionFilePath: str('session-file'),
     daemonHost: str('daemon-host'),
     daemonPort: num('daemon-port'),
     daemonToken: str('daemon-token'),
     mcpHttpHost: str('mcp-host'),
     mcpHttpPort: num('mcp-port'),
     mcpCorsOrigin: str('cors-origin'),
+    mcpSessionMode: str('mcp-session-mode') as 'stateful' | 'stateless' | undefined,
+    mcpFixedSessionId: str('mcp-session-id'),
     autonomousTickSec: num('tick'),
     allowUnsafeTools: flags['allow-unsafe-tools'] === true ? true : undefined,
     persona: str('persona'),
@@ -130,6 +135,9 @@ Modpack Bridge Options (--backend mod_bridge):
 ACP Options (for "play"):
   --agent-cmd <bin>         ACP agent command (default: gemini)
   --agent-args "<args>"     ACP agent arguments (default: "--acp")
+  --session-id <id>         Pin/resume a specific ACP sessionId via session/load
+  --session-file <path>     Path to persist the ACP sessionId across restarts
+  --no-persist-session      Always start a fresh ACP session instead of resuming
   --tick <seconds>          Autonomous thinking interval in seconds (0 = event-driven only)
   --no-repl                 Disable interactive terminal prompt
   --allow-unsafe-tools      Also approve non-Minecraft ACP tool permissions (default: false)
@@ -140,6 +148,8 @@ MCP Options (for "mcp"):
   --http                    Serve Streamable HTTP Remote/Web MCP at /mcp instead of stdio
   --mcp-host <ip>           HTTP MCP bind host (default: 127.0.0.1)
   --mcp-port <port>         HTTP MCP bind port (default: 38477)
+  --mcp-session-mode <mode> stateful (default, persistent mcp-session-id + SSE) | stateless
+  --mcp-session-id <id>     Optional pinned single mcp-session-id for reconnecting Web/CLI clients
   --cors-origin <origin>    CORS Allow-Origin header for Web MCP clients (default: "*")
 `);
 }
@@ -215,11 +225,16 @@ async function main(): Promise<void> {
         port: config.mcpHttp.port,
         token: config.daemon.token,
         corsOrigin: config.mcpHttp.corsOrigin,
+        sessionMode: config.mcpHttp.sessionMode,
+        fixedSessionId: config.mcpHttp.fixedSessionId,
+        geyserPrefix: config.mc.geyserPrefix,
         config: isEmbedded ? config : undefined,
         daemonUrl: process.env.MC_DAEMON_URL,
         daemonToken: process.env.MC_DAEMON_TOKEN,
       });
-      console.log(`[Web/Remote MCP] Streamable HTTP listening at ${url}`);
+      console.log(
+        `[Web/Remote MCP] Streamable HTTP listening at ${url} (sessionMode=${config.mcpHttp.sessionMode}${config.mcpHttp.fixedSessionId ? `, fixedSessionId=${config.mcpHttp.fixedSessionId}` : ''})`
+      );
       console.log(`[Web/Remote MCP] Authorization: Bearer ${config.daemon.token}`);
       console.log(`[Web/Remote MCP] Or URL with token: ${url}?token=${config.daemon.token}`);
       registerShutdown(close);
@@ -246,6 +261,9 @@ async function main(): Promise<void> {
       port: config.daemon.port,
       token: config.daemon.token,
       corsOrigin: config.daemon.corsOrigin,
+      mcpSessionMode: config.mcpHttp.sessionMode,
+      mcpFixedSessionId: config.mcpHttp.fixedSessionId,
+      geyserPrefix: config.mc.geyserPrefix,
       controller,
     });
     const { url } = await daemon.start();

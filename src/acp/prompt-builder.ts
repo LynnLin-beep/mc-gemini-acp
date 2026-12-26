@@ -31,13 +31,27 @@ export function buildBootstrapPrompt(config: AppConfig, snapshot: BotSnapshot): 
       : []),
     '',
     '当前世界初始状态：',
-    formatSnapshotCompact(snapshot),
+    formatSnapshotCompact(snapshot, config.mc.geyserPrefix),
     '',
     '如果你已就绪，请简短确认（如果已进入服务器，也可以用 `mc_chat` 和大家打个招呼）。',
   ].join('\n');
 }
 
-export function buildEventBatchPrompt(events: BotEvent[], snapshot: BotSnapshot): string {
+export function buildResumePrompt(config: AppConfig, snapshot: BotSnapshot): string {
+  return [
+    `【ACP 会话已自动续接】你正在复用上一次的对话窗口继续扮演 Minecraft 联机玩家（游戏 ID：${config.mc.username}），无需重复自我介绍。`,
+    '以下是 Minecraft 桥接重连后的最新世界状态（共享记忆、路标、计划与近期聊天已自动保留）：',
+    formatSnapshotCompact(snapshot, config.mc.geyserPrefix),
+    '',
+    '请简短确认已回到同一会话并准备好继续行动（如果暂时无需在游戏内发言，直接简短回复“已续接就绪”即可）。',
+  ].join('\n');
+}
+
+export function buildEventBatchPrompt(
+  events: BotEvent[],
+  snapshot: BotSnapshot,
+  geyserPrefix = '.'
+): string {
   const eventLines = events.map((e) => {
     const time = new Date(e.timestamp).toLocaleTimeString('zh-CN', { hour12: false });
     return `- [${time}][${e.priority.toUpperCase()}][${e.type}] ${e.summary}`;
@@ -48,17 +62,17 @@ export function buildEventBatchPrompt(events: BotEvent[], snapshot: BotSnapshot)
     ...eventLines,
     '',
     '【当前世界状态】',
-    formatSnapshotCompact(snapshot),
+    formatSnapshotCompact(snapshot, geyserPrefix),
     '',
     '请根据最新事件和当前状态，决定下一步行动并调用合适的 `mc_*` 工具；如果需要回复玩家，请调用 `mc_chat` 或 `mc_whisper`（保持自然简短，避免 Markdown）。如果暂时不需要任何行动，直接简短回复“保持待机”即可。',
   ].join('\n');
 }
 
-export function buildAutonomousTickPrompt(snapshot: BotSnapshot): string {
+export function buildAutonomousTickPrompt(snapshot: BotSnapshot, geyserPrefix = '.'): string {
   return [
     '【自主行动周期】',
     '目前没有新聊天消息，请你像一个真正的联机玩家那样评估当前状态（血量、饥饿、时间、装备、周围资源或队友位置），决定是否需要主动做一件有意义的事（例如：整理装备、采集基础资源、天黑找床睡觉、照看农田、或者保持待机）。',
     '',
-    formatSnapshotCompact(snapshot),
+    formatSnapshotCompact(snapshot, geyserPrefix),
   ].join('\n');
 }

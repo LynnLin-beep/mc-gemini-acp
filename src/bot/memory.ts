@@ -190,6 +190,7 @@ interface PersistedMemory {
   mood: MoodState;
   sharedChests: Record<string, SharedChestRecord>;
   activePlan: ActivePlanState | null;
+  recentChat?: ChatRecord[];
 }
 
 /**
@@ -206,6 +207,7 @@ export class BotMemory {
   private unreachableTargets = new Map<string, UnreachableTargetRecord>();
   private chatHistory: ChatRecord[] = [];
   private corruptFileDetected = false;
+  private saveChain: Promise<boolean> = Promise.resolve(true);
 
   private readonly maxChatHistory = 50;
   private readonly maxNotes = 100;
@@ -272,6 +274,20 @@ export class BotMemory {
       if (parsed.activePlan && typeof parsed.activePlan.goal === 'string' && Array.isArray(parsed.activePlan.steps)) {
         this.activePlan = parsed.activePlan;
       }
+
+      this.chatHistory = Array.isArray(parsed.recentChat)
+        ? parsed.recentChat
+            .filter(
+              (c): c is ChatRecord =>
+                Boolean(
+                  c &&
+                    typeof c.timestamp === 'number' &&
+                    typeof c.sender === 'string' &&
+                    typeof c.message === 'string'
+                )
+            )
+            .slice(-this.maxChatHistory)
+        : [];
     } catch {
       // Enable read-only write guard to prevent wiping user's damaged memory file
       this.corruptFileDetected = true;
@@ -282,20 +298,32 @@ export class BotMemory {
     if (this.corruptFileDetected) {
       return false;
     }
-    const dir = path.dirname(this.filePath);
-    await fs.mkdir(dir, { recursive: true });
-    const data: PersistedMemory = {
-      waypoints: Object.fromEntries(this.waypoints.entries()),
-      notes: this.notes,
-      episodes: this.episodes,
-      mood: this.mood,
-      sharedChests: Object.fromEntries(this.sharedChests.entries()),
-      activePlan: this.activePlan,
+    const run = async (): Promise<boolean> => {
+      if (this.corruptFileDetected) return false;
+      const dir = path.dirname(this.filePath);
+      await fs.mkdir(dir, { recursive: true });
+      const data: PersistedMemory = {
+        waypoints: Object.fromEntries(this.waypoints.entries()),
+        notes: this.notes,
+        episodes: this.episodes,
+        mood: this.mood,
+        sharedChests: Object.fromEntries(this.sharedChests.entries()),
+        activePlan: this.activePlan,
+        recentChat: this.chatHistory.slice(-this.maxChatHistory),
+      };
+      const tmpPath = `${this.filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}.tmp`;
+      await fs.writeFile(tmpPath, JSON.stringify(data, null, 2), 'utf8');
+      await fs.rename(tmpPath, this.filePath);
+      return true;
     };
-    const tmpPath = `${this.filePath}.${process.pid}.${Date.now()}.tmp`;
-    await fs.writeFile(tmpPath, JSON.stringify(data, null, 2), 'utf8');
-    await fs.rename(tmpPath, this.filePath);
-    return true;
+    const next = this.saveChain.catch(() => true).then(run);
+    this.saveChain = next;
+    return next;
+  }
+
+  /** Wait for any in-flight serialized memory writes to settle (used on clean shutdown). */
+  async flush(): Promise<void> {
+    await this.saveChain.catch(() => undefined);
   }
 
   // ==================== CHAT ====================
@@ -305,6 +333,7 @@ export class BotMemory {
     if (this.chatHistory.length > this.maxChatHistory) {
       this.chatHistory.splice(0, this.chatHistory.length - this.maxChatHistory);
     }
+    void this.save().catch(() => undefined);
   }
 
   getRecentChat(limit = 15): ChatRecord[] {

@@ -1,5 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import readline from 'node:readline';
 import {
   ACP_PROTOCOL_VERSION,
@@ -24,7 +26,20 @@ export interface AcpClientOptions {
   env?: NodeJS.ProcessEnv;
   allowUnsafeTools?: boolean;
   promptTimeoutMs?: number;
+  /** Persist and reuse the same ACP session window across restarts via `session/load`. */
+  persistSession?: boolean;
+  /** Optional explicit ACP sessionId to resume via `session/load`. */
+  sessionId?: string;
+  /** Path to persist the last ACP sessionId (used when `persistSession` is true). */
+  sessionFilePath?: string;
   onLog?: (level: 'info' | 'warn' | 'error' | 'debug', message: string) => void;
+}
+
+interface PersistedAcpSession {
+  sessionId: string;
+  cwd: string;
+  agentName?: string;
+  updatedAt: number;
 }
 
 export interface AcpTurnResult {
@@ -53,11 +68,14 @@ export class AcpClient extends EventEmitter {
   private pending = new Map<number | string, PendingRpc>();
   private sessionId: string | null = null;
   private initInfo: AcpInitializeResult | null = null;
+  private resumedSession = false;
+  private replayingHistory = false;
 
   // Per-turn accumulators reset before each `session/prompt`
   private activeTurnText = '';
   private activeTurnTools: string[] = [];
   private activeTurnCalledChat = false;
+  private promptInFlight = false;
 
   constructor(private readonly options: AcpClientOptions) {
     super();
@@ -65,6 +83,10 @@ export class AcpClient extends EventEmitter {
 
   get currentSessionId(): string | null {
     return this.sessionId;
+  }
+
+  get wasResumed(): boolean {
+    return this.resumedSession;
   }
 
   get agentInfo(): AcpInitializeResult | null {
@@ -78,6 +100,7 @@ export class AcpClient extends EventEmitter {
   async start(mcpServers: AcpMcpServerStdio[]): Promise<{
     init: AcpInitializeResult;
     sessionId: string;
+    resumed: boolean;
   }> {
     if (this.isRunning()) {
       throw new Error('ACP agent process is already running.');
@@ -146,25 +169,76 @@ export class AcpClient extends EventEmitter {
       )) as AcpInitializeResult;
       this.initInfo = init;
 
-      // 2. Create session with our Minecraft MCP server attached
-      const session = (await this.sendRequest(
-        'session/new',
-        {
-          cwd: this.options.cwd,
-          mcpServers,
-        },
-        45_000
-      )) as AcpNewSessionResult;
+      // 2. Resume previous ACP session window via `session/load` when supported,
+      // otherwise create a fresh session via `session/new`.
+      const explicitId = this.options.sessionId?.trim();
+      const persisted =
+        !explicitId && this.options.persistSession && this.options.sessionFilePath
+          ? await this.loadPersistedSession(this.options.sessionFilePath)
+          : null;
+      const candidateId =
+        explicitId ||
+        (persisted && (!persisted.cwd || path.resolve(persisted.cwd) === path.resolve(this.options.cwd))
+          ? persisted.sessionId
+          : undefined);
+      const supportsLoadSession = Boolean(init.agentCapabilities?.loadSession);
 
-      if (!session?.sessionId) {
-        throw new Error('ACP agent did not return a valid sessionId from session/new.');
+      let resumed = false;
+      if (candidateId && (supportsLoadSession || explicitId)) {
+        this.replayingHistory = true;
+        try {
+          await this.sendRequest(
+            'session/load',
+            {
+              sessionId: candidateId,
+              cwd: this.options.cwd,
+              mcpServers,
+            },
+            45_000
+          );
+          this.sessionId = candidateId;
+          resumed = true;
+        } catch (err) {
+          this.log(
+            'warn',
+            `Could not resume ACP session "${candidateId}" (${err instanceof Error ? err.message : String(err)}); falling back to session/new.`
+          );
+        } finally {
+          this.replayingHistory = false;
+        }
       }
-      this.sessionId = session.sessionId;
+
+      if (!resumed) {
+        const session = (await this.sendRequest(
+          'session/new',
+          {
+            cwd: this.options.cwd,
+            mcpServers,
+          },
+          45_000
+        )) as AcpNewSessionResult;
+
+        if (!session?.sessionId) {
+          throw new Error('ACP agent did not return a valid sessionId from session/new.');
+        }
+        this.sessionId = session.sessionId;
+      }
+
+      this.resumedSession = resumed;
+      if (this.options.persistSession && this.options.sessionFilePath && this.sessionId) {
+        await this.savePersistedSession(this.options.sessionFilePath, {
+          sessionId: this.sessionId,
+          cwd: this.options.cwd,
+          agentName: init.agentInfo?.name ?? 'unknown',
+          updatedAt: Date.now(),
+        });
+      }
+
       this.log(
         'info',
-        `ACP session ready: ${this.sessionId} (agent=${init.agentInfo?.name ?? 'unknown'}, mcpServers=${mcpServers.map((m) => m.name).join(',')})`
+        `ACP session ${resumed ? 'resumed' : 'ready'}: ${this.sessionId} (agent=${init.agentInfo?.name ?? 'unknown'}, mcpServers=${mcpServers.map((m) => m.name).join(',')})`
       );
-      return { init, sessionId: this.sessionId };
+      return { init, sessionId: this.sessionId!, resumed };
     } catch (err) {
       // Do not leave a half-initialized agent process (or its timers/pipes) behind
       // when initialize/session/new fails or times out.
@@ -177,27 +251,35 @@ export class AcpClient extends EventEmitter {
     if (!this.sessionId) {
       throw new Error('ACP session is not initialized. Call start() first.');
     }
+    if (this.promptInFlight) {
+      throw new Error('Another ACP prompt turn is already in progress on this session.');
+    }
 
+    this.promptInFlight = true;
     this.activeTurnText = '';
     this.activeTurnTools = [];
     this.activeTurnCalledChat = false;
 
     const timeoutMs = this.options.promptTimeoutMs ?? 180_000;
-    const result = (await this.sendRequest(
-      'session/prompt',
-      {
-        sessionId: this.sessionId,
-        prompt: [{ type: 'text', text }],
-      },
-      timeoutMs
-    )) as AcpPromptResult;
+    try {
+      const result = (await this.sendRequest(
+        'session/prompt',
+        {
+          sessionId: this.sessionId,
+          prompt: [{ type: 'text', text }],
+        },
+        timeoutMs
+      )) as AcpPromptResult;
 
-    return {
-      stopReason: String(result?.stopReason ?? 'end_turn'),
-      text: this.activeTurnText.trim(),
-      toolCalls: [...this.activeTurnTools],
-      calledChatTool: this.activeTurnCalledChat,
-    };
+      return {
+        stopReason: String(result?.stopReason ?? 'end_turn'),
+        text: this.activeTurnText.trim(),
+        toolCalls: [...this.activeTurnTools],
+        calledChatTool: this.activeTurnCalledChat,
+      };
+    } finally {
+      this.promptInFlight = false;
+    }
   }
 
   cancelCurrentTurn(): void {
@@ -266,27 +348,47 @@ export class AcpClient extends EventEmitter {
           : undefined;
 
       this.pending.set(id, { resolve, reject, timer });
-      this.writeJson(payload);
+      try {
+        this.writeJson(payload);
+      } catch (err) {
+        this.pending.delete(id);
+        if (timer) clearTimeout(timer);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
     });
   }
 
   private sendNotification(method: string, params: Record<string, unknown>): void {
     if (!this.proc || !this.proc.stdin.writable) return;
-    this.writeJson({ jsonrpc: '2.0', method, params });
+    try {
+      this.writeJson({ jsonrpc: '2.0', method, params });
+    } catch {
+      // ignore closed pipe on notification
+    }
   }
 
   private sendResponse(id: number | string, result: unknown): void {
     if (!this.proc || !this.proc.stdin.writable) return;
-    this.writeJson({ jsonrpc: '2.0', id, result });
+    try {
+      this.writeJson({ jsonrpc: '2.0', id, result });
+    } catch {
+      // ignore closed pipe
+    }
   }
 
   private sendErrorResponse(id: number | string, code: number, message: string): void {
     if (!this.proc || !this.proc.stdin.writable) return;
-    this.writeJson({ jsonrpc: '2.0', id, error: { code, message } });
+    try {
+      this.writeJson({ jsonrpc: '2.0', id, error: { code, message } });
+    } catch {
+      // ignore closed pipe
+    }
   }
 
   private writeJson(msg: object): void {
-    if (!this.proc || !this.proc.stdin.writable) return;
+    if (!this.proc || !this.proc.stdin.writable) {
+      throw new Error('ACP agent stdin is not writable.');
+    }
     this.proc.stdin.write(`${JSON.stringify(msg)}\n`);
   }
 
@@ -392,6 +494,13 @@ export class AcpClient extends EventEmitter {
     const update = payload.update;
     if (!update) return;
 
+    // Suppress historical replay notifications emitted during `session/load` so they
+    // neither pollute turn accumulators nor spam live stdout listeners.
+    if (this.replayingHistory) {
+      this.emit('history_replay', payload);
+      return;
+    }
+
     const kind = update.sessionUpdate;
     if (kind === 'agent_message_chunk' || kind === 'session_message_chunk') {
       const text = update.content?.text ?? '';
@@ -402,6 +511,11 @@ export class AcpClient extends EventEmitter {
       const label = update.title ?? update.toolCallId ?? 'tool';
       this.activeTurnTools.push(label);
       const lower = label.toLowerCase();
+      if (lower.includes('mc_chat') || lower.includes('mc_whisper')) {
+        this.activeTurnCalledChat = true;
+      }
+    } else if (kind === 'tool_call_update' && typeof update.title === 'string') {
+      const lower = update.title.toLowerCase();
       if (lower.includes('mc_chat') || lower.includes('mc_whisper')) {
         this.activeTurnCalledChat = true;
       }
@@ -416,6 +530,41 @@ export class AcpClient extends EventEmitter {
       p.reject(err);
     }
     this.pending.clear();
+  }
+
+  private async loadPersistedSession(filePath: string): Promise<PersistedAcpSession | null> {
+    try {
+      const raw = await fs.readFile(filePath, 'utf8');
+      const parsed = JSON.parse(raw) as Partial<PersistedAcpSession>;
+      if (parsed && typeof parsed.sessionId === 'string' && parsed.sessionId.trim().length > 0) {
+        return {
+          sessionId: parsed.sessionId.trim(),
+          cwd: typeof parsed.cwd === 'string' ? parsed.cwd : '',
+          agentName: typeof parsed.agentName === 'string' ? parsed.agentName : undefined,
+          updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : Date.now(),
+        };
+      }
+    } catch {
+      // Missing or unreadable session cache is non-fatal
+    }
+    return null;
+  }
+
+  private async savePersistedSession(
+    filePath: string,
+    record: PersistedAcpSession
+  ): Promise<void> {
+    try {
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+      const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+      await fs.writeFile(tmpPath, JSON.stringify(record, null, 2), 'utf8');
+      await fs.rename(tmpPath, filePath);
+    } catch (err) {
+      this.log(
+        'warn',
+        `Failed to persist ACP sessionId to "${filePath}": ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
   }
 
   private log(level: 'info' | 'warn' | 'error' | 'debug', message: string): void {

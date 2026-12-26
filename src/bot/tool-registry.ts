@@ -54,7 +54,9 @@ export const MC_TOOLS: RegisteredTool[] = [
       const snapshot = ctrl.getSnapshot();
       return {
         ok: true,
-        message: compact ? formatSnapshotCompact(snapshot) : `State snapshot for ${snapshot.username} (connected=${snapshot.connected}).`,
+        message: compact
+          ? formatSnapshotCompact(snapshot, ctrl.config.mc.geyserPrefix)
+          : `State snapshot for ${snapshot.username} (connected=${snapshot.connected}).`,
         data: snapshot,
       };
     },
