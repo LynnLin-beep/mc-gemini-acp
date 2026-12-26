@@ -1,0 +1,69 @@
+services:
+  # Full ACP + Minecraft Bot + Web Panel + Streamable HTTP /mcp
+  mc-gemini-acp:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        INSTALL_GEMINI_CLI: "true"
+    image: mc-gemini-acp:latest
+    container_name: mc-gemini-acp
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DAEMON_HOST: "0.0.0.0"
+      DAEMON_PORT: "${DAEMON_PORT:-38475}"
+      MOD_BRIDGE_HOST: "0.0.0.0"
+      MOD_BRIDGE_PORT: "${MOD_BRIDGE_PORT:-38476}"
+      MCP_HTTP_SESSION_MODE: "${MCP_HTTP_SESSION_MODE:-stateful}"
+      ACP_PERSIST_SESSION: "${ACP_PERSIST_SESSION:-true}"
+      ACP_SESSION_CWD: "/app/data"
+      ACP_SESSION_FILE: "/app/data/.mc-acp-session.json"
+      BOT_MEMORY_PATH: "/app/data/memory.json"
+      MC_PROFILES_FOLDER: "/app/data/.mc-auth-cache"
+    ports:
+      # Web Control Panel + Daemon API + Streamable HTTP /mcp
+      - "127.0.0.1:${DAEMON_PORT:-38475}:${DAEMON_PORT:-38475}"
+      # Modpack Companion Mod WebSocket Bridge (only used when MC_BACKEND=mod_bridge)
+      - "127.0.0.1:${MOD_BRIDGE_PORT:-38476}:${MOD_BRIDGE_PORT:-38476}"
+    volumes:
+      # Persists memory.json, .mc-acp-session.json, and Microsoft OAuth cache (.mc-auth-cache)
+      - ./data:/app/data
+      # Persists Gemini CLI login credentials & ACP session history across container restarts
+      - ./gemini-config:/home/node/.gemini
+    extra_hosts:
+      # Allows MC_HOST=host.docker.internal to reach a Minecraft server on the Docker host
+      - "host.docker.internal:host-gateway"
+    command: ["node", "dist/cli.js", "play", "--no-repl"]
+
+  # Headless Bot Daemon + Web Panel + Stateful Streamable HTTP /mcp (no ACP subprocess inside container)
+  # Start with: docker compose --profile daemon up -d mc-gemini-daemon
+  mc-gemini-daemon:
+    profiles: ["daemon"]
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        INSTALL_GEMINI_CLI: "false"
+    image: mc-gemini-acp:daemon
+    container_name: mc-gemini-daemon
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DAEMON_HOST: "0.0.0.0"
+      DAEMON_PORT: "${DAEMON_PORT:-38475}"
+      MOD_BRIDGE_HOST: "0.0.0.0"
+      MOD_BRIDGE_PORT: "${MOD_BRIDGE_PORT:-38476}"
+      MCP_HTTP_SESSION_MODE: "${MCP_HTTP_SESSION_MODE:-stateful}"
+      BOT_MEMORY_PATH: "/app/data/memory.json"
+      MC_PROFILES_FOLDER: "/app/data/.mc-auth-cache"
+    ports:
+      - "127.0.0.1:${DAEMON_PORT:-38475}:${DAEMON_PORT:-38475}"
+      - "127.0.0.1:${MOD_BRIDGE_PORT:-38476}:${MOD_BRIDGE_PORT:-38476}"
+    volumes:
+      - ./data:/app/data
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    command: ["node", "dist/cli.js", "daemon"]

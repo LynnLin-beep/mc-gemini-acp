@@ -151,6 +151,37 @@ MC_AUTO_LOGIN_DELAY_MS=1500
 
 ---
 
+### 7. Docker 一键部署（无头 Linux / 持久化登录缓存与单窗口会话）
+
+项目内置了多阶段构建 [Dockerfile](Dockerfile)（自带 `tini` 优雅停机、非 root `node` 用户、内置健康检查和可选 `@google/gemini-cli`）与 [docker-compose.yml](docker-compose.yml)：
+
+1. **准备配置与持久化目录**：
+   ```bash
+   cp .env.example .env
+   # 建议在 .env 中设置固定的 DAEMON_TOKEN，若 MC 服跑在宿主机上可设 MC_HOST=host.docker.internal
+   mkdir -p data gemini-config
+   ```
+2. **启动完整 ACP + Web 面板 + Streamable HTTP `/mcp` 模式（默认）**：
+   ```bash
+   # 若使用 Gemini CLI OAuth 登录（而非仅靠 GEMINI_API_KEY），首次可先交互登录一次（凭据会保存在 ./gemini-config）：
+   docker compose run --rm mc-gemini-acp gemini
+
+   # 构建并后台启动
+   docker compose up -d --build
+   docker compose logs -f mc-gemini-acp
+   ```
+   - 微软正版账号（`MC_AUTH=microsoft`）首次启动会在日志打印设备码，扫码验证后自动持久化到 `./data/.mc-auth-cache/`；记忆、近期聊天与 ACP 单窗口会话 ID 持久化到 `./data/`。
+3. **仅启动纯 Daemon + Web 面板 + 远程/网页 `/mcp`（无需容器内 Gemini CLI，镜像更轻量）**：
+   ```bash
+   docker compose --profile daemon up -d --build mc-gemini-daemon
+   ```
+4. **宿主机访问**：
+   - Web 控制面板：`http://127.0.0.1:38475/?token=你在.env里设置的DAEMON_TOKEN`
+   - Streamable HTTP MCP：`http://127.0.0.1:38475/mcp`（默认 `127.0.0.1` 仅本机可访问；如需公网/局域网访问请配合 Nginx/Caddy HTTPS 反向代理或调整 `docker-compose.yml` 的端口绑定）
+   - 若 Linux 宿主机提示 `./data` 权限不足，可执行 `chown -R 1000:1000 data gemini-config`。
+
+---
+
 ## 验证与测试
 
 ```bash

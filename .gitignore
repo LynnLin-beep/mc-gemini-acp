@@ -5,7 +5,10 @@ dist/
 .DS_Store
 memory.json
 .mc-auth-cache/
-mod-bridge/fabric/.gradle/
-mod-bridge/fabric/build/
-mod-bridge/fabric/run/
+.mc-acp-session.json
+data/
+gemini-config/
+mod-bridge/*/.gradle/
+mod-bridge/*/build/
+mod-bridge/*/run/
 

@@ -314,6 +314,16 @@ describe('Single-Window Session Continuity (ACP, Stateful HTTP MCP & Shared Memo
 
     try {
       const { url: daemonBase } = await daemon.start();
+      expect(daemonBase).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+
+      // Verify wildcard bind host (e.g. Docker DAEMON_HOST=0.0.0.0) normalizes baseUrl to 127.0.0.1
+      const dockerBindDaemon = new BotDaemonServer({
+        host: '0.0.0.0',
+        port: 0,
+        token: config.daemon.token,
+        controller,
+      });
+      expect(dockerBindDaemon.baseUrl).toBe('http://127.0.0.1:0');
 
       // 1. Unknown mcp-session-id returns 404
       const missingSessionRes = await fetch(`${daemonBase}/mcp`, {

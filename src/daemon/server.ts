@@ -112,7 +112,16 @@ export class BotDaemonServer {
   }
 
   get baseUrl(): string {
-    return `http://${this.options.host}:${this.boundPort}`;
+    const rawHost = this.options.host;
+    const connectHost =
+      rawHost === '0.0.0.0'
+        ? '127.0.0.1'
+        : rawHost === '::' || rawHost === '[::]'
+          ? '[::1]'
+          : rawHost.includes(':') && !rawHost.startsWith('[')
+            ? `[${rawHost}]`
+            : rawHost;
+    return `http://${connectHost}:${this.boundPort}`;
   }
 
   get token(): string {
