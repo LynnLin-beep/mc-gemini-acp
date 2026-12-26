@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import path from 'node:path';
 import { listToolMetadata, validateToolInput } from '../bot/tool-registry.js';
 import type { ModLoaderName } from '../bridge/version-compat.js';
 import {
@@ -17,6 +18,10 @@ import {
   analyzeModpackUpload,
   generateCompanionBridgeBundle,
 } from './modpack-analyzer.js';
+import {
+  BridgeBuildManager,
+  type BridgeOutputFormat,
+} from './bridge-builder.js';
 import { CONTROL_PANEL_HTML } from './panel-html.js';
 import { probeMinecraftServer } from './server-probe.js';
 
@@ -38,6 +43,7 @@ export interface BotDaemonOptions {
   geyserPrefix?: string;
   controller: IBotBackend;
   manager?: ManagedBotBackend;
+  bridgeBuilder?: BridgeBuildManager;
   promptHandler?: (
     text: string,
     persona?: { name: string; prompt: string } | null
@@ -126,9 +132,14 @@ export class BotDaemonServer {
   private boundPort: number;
   private readonly eventListener: (event: BotEvent) => void;
   private readonly mcpManager: StreamableHttpMcpSessionManager;
+  private readonly bridgeBuilder: BridgeBuildManager;
 
   constructor(private readonly options: BotDaemonOptions) {
     this.boundPort = options.port;
+    const defaultCacheDir = options.manager
+      ? path.join(path.dirname(path.resolve(options.manager.config.memoryPath)), 'bridge-cache')
+      : undefined;
+    this.bridgeBuilder = options.bridgeBuilder ?? new BridgeBuildManager({ cacheDir: defaultCacheDir });
     this.mcpManager = new StreamableHttpMcpSessionManager(
       {
         getState: async () => this.options.controller.getSnapshot(),
@@ -429,6 +440,76 @@ export class BotDaemonServer {
         }
         const analysis = analyzeModpackUpload(fileName, fileBuf);
         sendJson(res, 200, { ok: true, analysis });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/mod-bridge/env') {
+        const envInfo = await this.bridgeBuilder.inspectBuildEnvironment();
+        sendJson(res, 200, { ok: true, env: envInfo });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/mod-bridge/jobs') {
+        const body = await readJsonBody(req);
+        const format: BridgeOutputFormat = body.format === 'zip' ? 'zip' : 'jar';
+        const rawLoader = typeof body.loader === 'string' ? body.loader.toLowerCase() : 'neoforge';
+        const loader: ModLoaderName =
+          rawLoader === 'fabric' || rawLoader === 'forge' || rawLoader === 'neoforge'
+            ? rawLoader
+            : 'neoforge';
+        const mcVersion =
+          typeof body.mcVersion === 'string' && body.mcVersion.trim() ? body.mcVersion.trim() : '1.21.1';
+        const connInfo = this.options.manager ? await this.options.manager.getConnectionInfo() : null;
+        const reqHostHeader = String(req.headers.host ?? '').split(':')[0] || '127.0.0.1';
+        const defaultWsPort = connInfo?.modBridgeWsUrl?.match(/:(\d+)\/ws$/)?.[1] ?? '38476';
+        const defaultWsUrl = `ws://${reqHostHeader}:${defaultWsPort}/ws`;
+        const wsUrl =
+          typeof body.wsUrl === 'string' && body.wsUrl.trim() ? body.wsUrl.trim() : defaultWsUrl;
+        const token =
+          typeof body.token === 'string' && body.token.trim()
+            ? body.token.trim()
+            : connInfo?.modBridgeToken ?? this.options.token;
+        const botUsername =
+          typeof body.botUsername === 'string' && body.botUsername.trim()
+            ? body.botUsername.trim()
+            : connInfo?.username ?? this.options.controller.getSnapshot().username;
+
+        const job = this.bridgeBuilder.startJob({
+          format,
+          loader,
+          mcVersion,
+          wsUrl,
+          token,
+          botUsername,
+        });
+        sendJson(res, 202, { ok: true, job });
+        return;
+      }
+
+      if (method === 'GET' && pathname.startsWith('/api/mod-bridge/jobs/')) {
+        const tail = pathname.slice('/api/mod-bridge/jobs/'.length);
+        if (tail.endsWith('/download')) {
+          const jobId = decodeURIComponent(tail.slice(0, -'/download'.length));
+          const artifact = this.bridgeBuilder.getJobArtifact(jobId);
+          if (!artifact) {
+            sendJson(res, 404, { ok: false, message: 'Bridge build artifact not ready or expired.' });
+            return;
+          }
+          res.writeHead(200, {
+            'Content-Type': artifact.contentType,
+            'Content-Disposition': `attachment; filename="${artifact.fileName}"`,
+            'Content-Length': artifact.buffer.length,
+          });
+          res.end(artifact.buffer);
+          return;
+        }
+        const jobId = decodeURIComponent(tail);
+        const job = this.bridgeBuilder.getJob(jobId);
+        if (!job) {
+          sendJson(res, 404, { ok: false, message: 'Bridge build job not found.' });
+          return;
+        }
+        sendJson(res, 200, { ok: true, job });
         return;
       }
 

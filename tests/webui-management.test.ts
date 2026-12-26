@@ -9,9 +9,11 @@ import { loadConfig } from '../src/config.js';
 import { ManagedBotBackend } from '../src/daemon/connection-manager.js';
 import {
   analyzeModpackUpload,
+  appendOrReplaceZipEntries,
   createZipBuffer,
   generateCompanionBridgeBundle,
 } from '../src/daemon/modpack-analyzer.js';
+import { BridgeBuildManager } from '../src/daemon/bridge-builder.js';
 import { CONTROL_PANEL_HTML } from '../src/daemon/panel-html.js';
 import { BotDaemonServer } from '../src/daemon/server.js';
 import { extractMcChatText, probeMinecraftServer } from '../src/daemon/server-probe.js';
@@ -438,6 +440,86 @@ describe('WebUI Management Upgrades (Probe, Modpack Bridge, Dynamic Connection &
       });
       expect(okPathToken.status).toBe(200);
       expect(okPathToken.headers.get('mcp-session-id')).toBeTruthy();
+
+      // 6. Async Bridge Build Jobs API (both .zip and cached .jar with injected mc-gemini-bridge-defaults.json)
+      const cacheDir = path.join(tmpDir, 'bridge-cache');
+      await fs.mkdir(cacheDir, { recursive: true });
+      const fakeCompiledJar = createZipBuffer([
+        { name: 'META-INF/MANIFEST.MF', content: 'Manifest-Version: 1.0\n' },
+        { name: 'io/mcgemini/bridge/Test.class', content: Buffer.from([0xca, 0xfe, 0xba, 0xbe]) },
+      ]);
+      await fs.writeFile(
+        path.join(cacheDir, 'mc-gemini-bridge-neoforge-1.21.1.jar'),
+        fakeCompiledJar
+      );
+
+      // Verify appendOrReplaceZipEntries preserves existing classes and injects defaults JSON
+      const patchedDirect = appendOrReplaceZipEntries(fakeCompiledJar, [
+        { name: 'mc-gemini-bridge-defaults.json', content: '{"wsUrl":"ws://1.2.3.4:38476/ws"}' },
+      ]);
+      expect(patchedDirect.toString('utf8')).toContain('META-INF/MANIFEST.MF');
+      expect(patchedDirect.toString('utf8')).toContain('mc-gemini-bridge-defaults.json');
+
+      // Test /api/mod-bridge/env + async .jar job via daemon
+      const envRes = await fetch(`${url}/api/mod-bridge/env`, { headers });
+      expect(envRes.status).toBe(200);
+
+      const jobRes = await fetch(`${url}/api/mod-bridge/jobs`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          format: 'jar',
+          loader: 'neoforge',
+          mcVersion: '1.21.1',
+          wsUrl: 'ws://192.168.10.40:38476/ws',
+          botUsername: 'LynnLin_beep',
+        }),
+      });
+      expect(jobRes.status).toBe(202);
+      const jobStart = (await jobRes.json()) as { ok: boolean; job: { id: string } };
+      expect(jobStart.ok).toBe(true);
+
+      // Poll until completed (cache hit finishes almost immediately)
+      let jobState: { status: string; progress: number; cacheHit: boolean; downloadUrl: string | null } | null = null;
+      for (let i = 0; i < 20; i++) {
+        const pollRes = await fetch(`${url}/api/mod-bridge/jobs/${jobStart.job.id}`, { headers });
+        const pollJson = (await pollRes.json()) as {
+          job: { status: string; progress: number; cacheHit: boolean; downloadUrl: string | null };
+        };
+        jobState = pollJson.job;
+        if (jobState.status === 'completed' || jobState.status === 'failed') break;
+        await new Promise((r) => setTimeout(r, 30));
+      }
+      expect(jobState?.status).toBe('completed');
+      expect(jobState?.progress).toBe(100);
+      expect(jobState?.cacheHit).toBe(true);
+      expect(jobState?.downloadUrl).toBeTruthy();
+
+      const dlJarRes = await fetch(`${url}${jobState!.downloadUrl}`, { headers });
+      expect(dlJarRes.status).toBe(200);
+      expect(dlJarRes.headers.get('content-type')).toBe('application/java-archive');
+      const dlJarBuf = Buffer.from(await dlJarRes.arrayBuffer());
+      expect(dlJarBuf.readUInt32LE(0)).toBe(0x04034b50);
+      expect(dlJarBuf.toString('utf8')).toContain('mc-gemini-bridge-defaults.json');
+
+      // Also verify BridgeBuildManager ZIP job completes at 100%
+      const zipBuilder = new BridgeBuildManager({ cacheDir });
+      const zipJob = zipBuilder.startJob({
+        format: 'zip',
+        loader: 'neoforge',
+        mcVersion: '1.21.1',
+        wsUrl: 'ws://192.168.10.40:38476/ws',
+        token: 'tok',
+        botUsername: 'LynnLin_beep',
+      });
+      let zDone = zipBuilder.getJob(zipJob.id);
+      for (let i = 0; i < 20 && zDone?.status !== 'completed'; i++) {
+        await new Promise((r) => setTimeout(r, 30));
+        zDone = zipBuilder.getJob(zipJob.id);
+      }
+      expect(zDone?.status).toBe('completed');
+      expect(zDone?.progress).toBe(100);
+      expect(zipBuilder.getJobArtifact(zipJob.id)?.fileName).toBe('mc-gemini-bridge-neoforge-1.21.1.zip');
     } finally {
       await daemon.stop();
       await manager.disconnect();

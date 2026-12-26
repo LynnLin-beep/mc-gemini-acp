@@ -377,6 +377,39 @@ export const CONTROL_PANEL_HTML = `<!doctype html>
       padding: 24px; box-shadow: var(--shadow-md);
     }
 
+    /* M3 Linear Progress Bar */
+    .progress-box {
+      display: none; margin-top: 12px; padding: 12px 14px;
+      border-radius: var(--radius-lg); background: var(--surface-tonal);
+      border: 1px solid var(--hairline);
+    }
+    .progress-box.show { display: block; animation: fadeIn .18s var(--ease); }
+    .progress-top { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 12.5px; margin-bottom: 8px; }
+    .progress-stage { font-weight: 600; color: var(--text); }
+    .progress-pct { font-weight: 700; color: var(--primary); font-variant-numeric: tabular-nums; }
+    .progress-track { height: 8px; border-radius: var(--radius-pill); background: var(--hairline); overflow: hidden; position: relative; }
+    .progress-fill {
+      height: 100%; width: 0%; border-radius: var(--radius-pill);
+      background: linear-gradient(90deg, var(--primary), var(--secondary));
+      transition: width .28s var(--ease);
+    }
+    .progress-fill.done { background: linear-gradient(90deg, #10b981, var(--ok)); }
+    .progress-fill.fail { background: var(--danger); }
+    .progress-fill.indet {
+      background-size: 200% 100%;
+      animation: shimmer 1.4s linear infinite;
+    }
+    @keyframes shimmer { 0% { filter: brightness(0.95); } 50% { filter: brightness(1.18); } 100% { filter: brightness(0.95); } }
+    .build-log {
+      margin-top: 10px; max-height: 145px; overflow-y: auto;
+      padding: 8px 10px; border-radius: var(--radius-md);
+      background: var(--radar-bg); border: 1px solid var(--hairline);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11px; line-height: 1.45; color: var(--text-secondary);
+      white-space: pre-wrap; word-break: break-all; display: none;
+    }
+    .build-log.show { display: block; }
+
     /* M3 Floating Snackbar / Apple HUD Toast */
     #toast {
       position: fixed; left: 50%; bottom: 24px; z-index: 50;
@@ -655,6 +688,13 @@ export const CONTROL_PANEL_HTML = `<!doctype html>
             <button id="probeBtn" class="btn filled" onclick="runProbe()">开始探测</button>
             <button class="btn tonal" onclick="applyProbeToConnect()">一键填入连接表单</button>
           </div>
+          <div id="probeProgress" class="progress-box">
+            <div class="progress-top">
+              <span id="probeStage" class="progress-stage">准备探测...</span>
+              <span id="probePct" class="progress-pct num">0%</span>
+            </div>
+            <div class="progress-track"><div id="probeFill" class="progress-fill"></div></div>
+          </div>
           <div id="probeResult" style="margin-top:14px">
             <div class="empty-hint">输入 Minecraft Java 服地址即可检测：在线状态、延迟、版本号、是否开启正版验证 (online-mode)，以及原版/插件/Forge/NeoForge/Fabric 模组服类型。</div>
           </div>
@@ -726,9 +766,16 @@ export const CONTROL_PANEL_HTML = `<!doctype html>
             </div>
             <div style="font-size:15px;font-weight:700;margin-bottom:6px">点击或拖拽上传整合包文件</div>
             <div style="font-size:12.5px;color:var(--text-secondary)">
-              支持 Modrinth <code>.mrpack</code>、CurseForge <code>.zip</code>、Prism <code>mmc-pack.json</code>、<code>manifest.json</code>、<code>mods.zip</code> 或单个模组 <code>.jar</code>（上限 25MB）
+              支持 Modrinth <code>.mrpack</code>、CurseForge <code>.zip</code>、Prism <code>mmc-pack.json</code>、<code>manifest.json</code>、<code>mods.zip</code> 或单个模组 <code>.jar</code>（上限 25MB，客户端/服务端清单均可）
             </div>
             <input id="modpackFile" type="file" style="display:none" onchange="handleModpackFile(this.files[0])" />
+          </div>
+          <div id="uploadProgress" class="progress-box">
+            <div class="progress-top">
+              <span id="uploadStage" class="progress-stage">准备上传...</span>
+              <span id="uploadPct" class="progress-pct num">0%</span>
+            </div>
+            <div class="progress-track"><div id="uploadFill" class="progress-fill"></div></div>
           </div>
           <div id="modpackAnalysis" style="margin-top:14px">
             <div class="empty-hint">上传后自动识别 MC 版本、NeoForge / Forge / Fabric 加载器与模组清单，并自动填充右侧伴生 Bridge 生成参数。</div>
@@ -739,8 +786,18 @@ export const CONTROL_PANEL_HTML = `<!doctype html>
           <div class="card-head">
             <h2 class="card-title">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>
-              生成定制伴生 Bridge 构建包
+              生成定制伴生 Bridge（支持直接输出 .jar）
             </h2>
+          </div>
+          <div id="bridgeEnvChips" class="chip-group" style="margin-bottom:12px">
+            <span class="chip">正在检测编译环境...</span>
+          </div>
+          <div style="margin-bottom:12px">
+            <div class="section-label" style="margin-top:0">输出产物格式</div>
+            <div class="segmented" style="display:inline-flex" role="radiogroup" aria-label="输出格式">
+              <button type="button" id="fmtJarBtn" class="active" onclick="setBridgeFormat('jar')">直接编译 .jar（内置配置即放即用）</button>
+              <button type="button" id="fmtZipBtn" onclick="setBridgeFormat('zip')">源码构建包 .zip</button>
+            </div>
           </div>
           <div class="form-grid">
             <label class="field">模组加载器 (Loader)
@@ -766,13 +823,22 @@ export const CONTROL_PANEL_HTML = `<!doctype html>
               <input id="bridgeBotUser" placeholder="LynnLin_beep" />
             </label>
           </div>
-          <div style="display:flex;gap:8px;margin-top:14px">
-            <button id="genBundleBtn" class="btn filled" onclick="downloadBridgeBundle()">生成并下载伴生 Bridge ZIP</button>
+          <div style="display:flex;gap:8px;margin-top:14px;flex-wrap:wrap;align-items:center">
+            <button id="genBundleBtn" class="btn filled" onclick="startBridgeBuild()">直接生成并下载 .jar</button>
+            <button id="redownloadBtn" class="btn ok" style="display:none" onclick="triggerLastArtifactDownload()">重新下载产物</button>
+          </div>
+          <div id="bridgeProgress" class="progress-box">
+            <div class="progress-top">
+              <span id="bridgeStage" class="progress-stage">准备生成...</span>
+              <span id="bridgePct" class="progress-pct num">0%</span>
+            </div>
+            <div class="progress-track"><div id="bridgeFill" class="progress-fill"></div></div>
+            <pre id="bridgeLog" class="build-log"></pre>
           </div>
           <div class="inset-group" style="margin-top:14px">
-            <div class="kv"><span>预填配置</span><span><code>config/mc-gemini-bridge.json</code></span></div>
-            <div class="kv"><span>多版本源码</span><span><code>mod-bridge/common</code> + 对应加载器</span></div>
-            <div class="kv"><span>一键构建脚本</span><span><code>build-bridge.sh</code> / <code>build-bridge.bat</code></span></div>
+            <div class="kv"><span>直接输出 .jar</span><span>内置定制配置，直接丢进服务端 <code>mods/</code> 即可启动</span></div>
+            <div class="kv"><span>智能缓存加速</span><span>同版本二次生成秒级完成，仅重新注入你的地址与密钥</span></div>
+            <div class="kv"><span>源码构建包 .zip</span><span>含 <code>config/mc-gemini-bridge.json</code> 与一键脚本</span></div>
           </div>
         </section>
       </div>
@@ -809,6 +875,32 @@ export const CONTROL_PANEL_HTML = `<!doctype html>
     let lastProbe = null;
     let lastConnection = null;
     let connectionFormInit = false;
+    let bridgeFormat = 'jar';
+    let bridgePollTimer = null;
+    let lastArtifactUrl = null;
+    let lastArtifactName = null;
+
+    function setProgress(prefix, pct, stage, state) {
+      const box = document.getElementById(prefix + 'Progress');
+      const stageEl = document.getElementById(prefix + 'Stage');
+      const pctEl = document.getElementById(prefix + 'Pct');
+      const fill = document.getElementById(prefix + 'Fill');
+      if (!box) return;
+      box.classList.add('show');
+      const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+      stageEl.textContent = stage;
+      pctEl.textContent = clamped + '%';
+      fill.style.width = clamped + '%';
+      fill.className = 'progress-fill' + (state === 'done' ? ' done' : state === 'fail' ? ' fail' : ' indet');
+    }
+
+    function setBridgeFormat(fmt) {
+      bridgeFormat = fmt === 'zip' ? 'zip' : 'jar';
+      document.getElementById('fmtJarBtn').classList.toggle('active', bridgeFormat === 'jar');
+      document.getElementById('fmtZipBtn').classList.toggle('active', bridgeFormat === 'zip');
+      document.getElementById('genBundleBtn').textContent =
+        bridgeFormat === 'jar' ? '直接生成并下载 .jar' : '生成并下载源码构建包 .zip';
+    }
 
     function showToast(msg) {
       const el = document.getElementById('toast');
@@ -847,6 +939,7 @@ export const CONTROL_PANEL_HTML = `<!doctype html>
       document.querySelectorAll('.tab-pane').forEach(p => p.classList.toggle('active', p.id === 'tab-' + name));
       if (name === 'servers') refreshConnection().catch(() => {});
       if (name === 'ai') refreshPersonas().catch(() => {});
+      if (name === 'modpack') refreshBridgeEnv().catch(() => {});
       if (name === 'live' && lastState) setTimeout(() => drawRadar(lastState), 20);
     }
 
@@ -1153,16 +1246,22 @@ export const CONTROL_PANEL_HTML = `<!doctype html>
       const box = document.getElementById('probeResult');
       if (!host) return;
       btn.disabled = true;
-      box.innerHTML = '<div class="item-card">正在向 <strong class="num">' + escapeHtml(host) + ':' + port + '</strong> 发送 Minecraft SLP + Login + Configuration 探测...</div>';
+      setProgress('probe', 18, '阶段 1/3：发送 TCP SLP 状态探测...', 'running');
+      const t1 = setTimeout(() => setProgress('probe', 52, '阶段 2/3：发送 Login 握手检测正版验证...', 'running'), 350);
+      const t2 = setTimeout(() => setProgress('probe', 82, '阶段 3/3：检查 Configuration 模组握手...', 'running'), 900);
+      box.innerHTML = '';
       try {
         const res = await api('/api/probe', { method: 'POST', body: JSON.stringify({ host, port }) });
+        clearTimeout(t1); clearTimeout(t2);
         const p = res.probe;
         lastProbe = p;
         if (!p.online) {
+          setProgress('probe', 100, '探测完成：服务器不可达', 'fail');
           box.innerHTML = '<div class="item-card" style="border-color:var(--danger);background:var(--danger-tonal);display:block"><strong>服务器不可达</strong><div style="margin-top:4px;font-size:12.5px">' +
             escapeHtml(p.recommendation) + '<br/>错误：' + escapeHtml(p.error || '') + '</div></div>';
           return;
         }
+        setProgress('probe', 100, '探测完成 · 延迟 ' + (p.latencyMs || 0) + 'ms', 'done');
         const authBadge = p.onlineMode === true
           ? '<span class="chip warn">开启正版验证 (microsoft)</span>'
           : p.onlineMode === false
@@ -1188,6 +1287,8 @@ export const CONTROL_PANEL_HTML = `<!doctype html>
           '</div>';
         showToast('探测完成：' + (p.modded ? p.modLoader.toUpperCase() + ' Mod 服' : '原版/插件服'));
       } catch (e) {
+        clearTimeout(t1); clearTimeout(t2);
+        setProgress('probe', 100, '探测失败', 'fail');
         box.innerHTML = '<div class="empty-hint" style="color:var(--danger)">探测失败：' + escapeHtml(e.message) + '</div>';
       } finally {
         btn.disabled = false;
@@ -1271,74 +1372,172 @@ export const CONTROL_PANEL_HTML = `<!doctype html>
       if (e.dataTransfer.files && e.dataTransfer.files[0]) handleModpackFile(e.dataTransfer.files[0]);
     });
 
-    async function handleModpackFile(file) {
-      if (!file) return;
-      const box = document.getElementById('modpackAnalysis');
-      box.innerHTML = '<div class="item-card">正在上传并解析 <strong>' + escapeHtml(file.name) + '</strong> (' + Math.round(file.size / 1024) + ' KB)...</div>';
+    async function refreshBridgeEnv() {
+      const box = document.getElementById('bridgeEnvChips');
+      if (!box) return;
       try {
-        const res = await fetch('/api/modpack/analyze', {
-          method: 'POST',
-          headers: {
-            Authorization: 'Bearer ' + token,
-            'Content-Type': 'application/octet-stream',
-            'X-Filename': encodeURIComponent(file.name),
-          },
-          body: file,
-        });
-        if (res.status === 401) { showAuth(); return; }
-        const data = await res.json();
-        if (!data.ok) throw new Error(data.message || '解析失败');
-        const a = data.analysis;
-        if (a.modLoader) document.getElementById('bridgeLoader').value = a.modLoader;
-        if (a.recommendedBuildVersion) {
-          const sel = document.getElementById('bridgeMcVer');
-          if ([...sel.options].some(o => o.value === a.recommendedBuildVersion)) sel.value = a.recommendedBuildVersion;
+        const res = await api('/api/mod-bridge/env');
+        const e = res.env;
+        if (!e) return;
+        const chips = [
+          e.javaAvailable
+            ? '<span class="chip ok">Java ' + escapeHtml(e.javaVersion) + '</span>'
+            : '<span class="chip warn">Java 未安装</span>',
+          e.gradleAvailable
+            ? '<span class="chip ok">Gradle ' + escapeHtml(e.gradleVersion) + '</span>'
+            : '<span class="chip warn">Gradle 未安装</span>',
+        ];
+        if (e.cachedJars && e.cachedJars.length) {
+          chips.push('<span class="chip info">已缓存 JAR: ' + e.cachedJars.map(j => escapeHtml(j.loader + ' ' + j.mcVersion)).join(', ') + '</span>');
         }
-        box.innerHTML =
-          '<div class="inset-group" style="padding:14px">' +
-            '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px"><strong style="font-size:14px">' + escapeHtml(a.packName || a.fileName) + '</strong><span class="chip info">' + escapeHtml(a.packFormat) + '</span></div>' +
-            '<div class="kv"><span>识别 MC 版本</span><span class="num">' + escapeHtml(a.mcVersion || '未识别（推荐 ' + a.recommendedBuildVersion + '）') + '</span></div>' +
-            '<div class="kv"><span>加载器</span><span>' + escapeHtml((a.modLoader || '未识别').toUpperCase()) + (a.modLoaderVersion ? ' ' + escapeHtml(a.modLoaderVersion) : '') + '</span></div>' +
-            '<div class="kv"><span>模组数 / Java</span><span class="num">' + escapeHtml(a.modCount) + ' mods · Java ' + escapeHtml(a.javaVersion) + '</span></div>' +
-            (a.notes && a.notes.length ? '<div style="margin-top:8px;color:var(--warn);font-size:12px">' + a.notes.map(escapeHtml).join('<br/>') + '</div>' : '') +
-            (a.sampleMods && a.sampleMods.length ? '<div style="margin-top:8px">' + a.sampleMods.slice(0, 12).map(m => '<span class="pill">' + escapeHtml(m) + '</span>').join('') + '</div>' : '') +
-          '</div>';
-        showToast('整合包解析完成，已自动填充生成参数');
-      } catch (e) {
-        box.innerHTML = '<div class="empty-hint" style="color:var(--danger)">解析失败：' + escapeHtml(e.message) + '</div>';
-      }
+        box.innerHTML = chips.join('');
+      } catch {}
     }
 
-    async function downloadBridgeBundle() {
+    function handleModpackFile(file) {
+      if (!file) return;
+      const box = document.getElementById('modpackAnalysis');
+      box.innerHTML = '';
+      setProgress('upload', 5, '正在上传 ' + file.name + ' (' + Math.max(1, Math.round(file.size / 1024)) + ' KB)...', 'running');
+
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', '/api/modpack/analyze', true);
+      xhr.setRequestHeader('Authorization', 'Bearer ' + token);
+      xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+      xhr.setRequestHeader('X-Filename', encodeURIComponent(file.name));
+
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable && ev.total > 0) {
+          const uploadPct = Math.round((ev.loaded / ev.total) * 72);
+          setProgress('upload', Math.max(5, uploadPct), '正在上传文件 (' + Math.round(ev.loaded / 1024) + ' / ' + Math.round(ev.total / 1024) + ' KB)...', 'running');
+        }
+      };
+      xhr.upload.onload = () => {
+        setProgress('upload', 82, '上传完成，正在解析整合包清单与模组结构...', 'running');
+      };
+      xhr.onreadystatechange = () => {
+        if (xhr.readyState !== 4) return;
+        if (xhr.status === 401) { showAuth(); return; }
+        try {
+          const data = JSON.parse(xhr.responseText || '{}');
+          if (xhr.status >= 400 || !data.ok) {
+            throw new Error(data.message || ('HTTP ' + xhr.status));
+          }
+          const a = data.analysis;
+          setProgress('upload', 100, '解析完成：' + (a.packName || a.fileName), 'done');
+          if (a.modLoader) document.getElementById('bridgeLoader').value = a.modLoader;
+          if (a.recommendedBuildVersion) {
+            const sel = document.getElementById('bridgeMcVer');
+            if ([...sel.options].some(o => o.value === a.recommendedBuildVersion)) sel.value = a.recommendedBuildVersion;
+          }
+          box.innerHTML =
+            '<div class="inset-group" style="padding:14px">' +
+              '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px"><strong style="font-size:14px">' + escapeHtml(a.packName || a.fileName) + '</strong><span class="chip info">' + escapeHtml(a.packFormat) + '</span></div>' +
+              '<div class="kv"><span>识别 MC 版本</span><span class="num">' + escapeHtml(a.mcVersion || '未识别（推荐 ' + a.recommendedBuildVersion + '）') + '</span></div>' +
+              '<div class="kv"><span>加载器</span><span>' + escapeHtml((a.modLoader || '未识别').toUpperCase()) + (a.modLoaderVersion ? ' ' + escapeHtml(a.modLoaderVersion) : '') + '</span></div>' +
+              '<div class="kv"><span>模组数 / Java</span><span class="num">' + escapeHtml(a.modCount) + ' mods · Java ' + escapeHtml(a.javaVersion) + '</span></div>' +
+              (a.notes && a.notes.length ? '<div style="margin-top:8px;color:var(--warn);font-size:12px">' + a.notes.map(escapeHtml).join('<br/>') + '</div>' : '') +
+              (a.sampleMods && a.sampleMods.length ? '<div style="margin-top:8px">' + a.sampleMods.slice(0, 12).map(m => '<span class="pill">' + escapeHtml(m) + '</span>').join('') + '</div>' : '') +
+            '</div>';
+          showToast('整合包解析完成，已自动填充生成参数');
+        } catch (e) {
+          setProgress('upload', 100, '解析失败', 'fail');
+          box.innerHTML = '<div class="empty-hint" style="color:var(--danger)">解析失败：' + escapeHtml(e.message) + '</div>';
+        }
+      };
+      xhr.onerror = () => {
+        setProgress('upload', 100, '网络错误，上传中断', 'fail');
+      };
+      xhr.send(file);
+    }
+
+    async function downloadAuthorizedFile(urlPath, fallbackName) {
+      const res = await fetch(urlPath, { headers: { Authorization: 'Bearer ' + token } });
+      if (res.status === 401) { showAuth(); return; }
+      if (!res.ok) throw new Error('下载失败 HTTP ' + res.status);
+      const blob = await res.blob();
+      const cd = res.headers.get('content-disposition') || '';
+      const match = cd.match(/filename="([^"]+)"/);
+      const name = match ? match[1] : fallbackName;
+      const objUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = objUrl; a.download = name; a.click();
+      setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
+      showToast('已开始下载 ' + name);
+    }
+
+    function triggerLastArtifactDownload() {
+      if (!lastArtifactUrl) return;
+      downloadAuthorizedFile(lastArtifactUrl, lastArtifactName || 'mc-gemini-bridge.jar').catch((e) => showToast(e.message));
+    }
+
+    async function startBridgeBuild() {
       const btn = document.getElementById('genBundleBtn');
+      const redown = document.getElementById('redownloadBtn');
+      const logBox = document.getElementById('bridgeLog');
+      if (bridgePollTimer) { clearInterval(bridgePollTimer); bridgePollTimer = null; }
       btn.disabled = true;
+      redown.style.display = 'none';
+      lastArtifactUrl = null;
+      lastArtifactName = null;
+      logBox.classList.remove('show');
+      logBox.textContent = '';
+      setProgress('bridge', 5, '正在提交伴生 Bridge 生成任务...', 'running');
+
       try {
-        const res = await fetch('/api/mod-bridge/bundle', {
+        const startRes = await api('/api/mod-bridge/jobs', {
           method: 'POST',
-          headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
           body: JSON.stringify({
+            format: bridgeFormat,
             loader: document.getElementById('bridgeLoader').value,
             mcVersion: document.getElementById('bridgeMcVer').value,
             wsUrl: document.getElementById('bridgeWsUrl').value.trim(),
             botUsername: document.getElementById('bridgeBotUser').value.trim(),
           }),
         });
-        if (res.status === 401) { showAuth(); return; }
-        if (!res.ok) throw new Error('HTTP ' + res.status);
-        const blob = await res.blob();
-        const cd = res.headers.get('content-disposition') || '';
-        const match = cd.match(/filename="([^"]+)"/);
-        const name = match ? match[1] : 'mc-gemini-bridge.zip';
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url; a.download = name; a.click();
-        setTimeout(() => URL.revokeObjectURL(url), 5000);
-        pushLog('[Bridge] 已生成伴生桥接包: ' + name);
-        showToast('已开始下载 ' + name);
+        if (!startRes.ok || !startRes.job) throw new Error(startRes.message || '创建任务失败');
+        const jobId = startRes.job.id;
+
+        const pollOnce = async () => {
+          const st = await api('/api/mod-bridge/jobs/' + encodeURIComponent(jobId));
+          const j = st.job;
+          if (!j) return;
+          const elapsed = Math.max(0, Math.round((Date.now() - j.startedAt) / 1000));
+          const stageLabel = j.status === 'running' ? j.stage + ' (' + elapsed + 's)' : j.stage;
+          setProgress('bridge', j.progress, stageLabel, j.status === 'completed' ? 'done' : j.status === 'failed' ? 'fail' : 'running');
+          if (j.logs && j.logs.length) {
+            logBox.classList.add('show');
+            logBox.textContent = j.logs.join('\\n');
+            logBox.scrollTop = logBox.scrollHeight;
+          }
+          if (j.status === 'completed') {
+            if (bridgePollTimer) { clearInterval(bridgePollTimer); bridgePollTimer = null; }
+            btn.disabled = false;
+            lastArtifactUrl = j.downloadUrl;
+            lastArtifactName = j.fileName;
+            redown.style.display = 'inline-flex';
+            redown.textContent = '重新下载 ' + j.fileName + ' (' + Math.max(1, Math.round((j.fileSize || 0) / 1024)) + ' KB)';
+            pushLog('[Bridge] 已生成 ' + j.fileName + (j.cacheHit ? ' (命中缓存)' : ''));
+            refreshBridgeEnv().catch(() => {});
+            await downloadAuthorizedFile(j.downloadUrl, j.fileName);
+          } else if (j.status === 'failed') {
+            if (bridgePollTimer) { clearInterval(bridgePollTimer); bridgePollTimer = null; }
+            btn.disabled = false;
+            showToast('生成失败：' + (j.error || '请查看下方构建日志'));
+          }
+        };
+
+        await pollOnce();
+        if (btn.disabled) {
+          bridgePollTimer = setInterval(() => {
+            pollOnce().catch(() => {
+              if (bridgePollTimer) { clearInterval(bridgePollTimer); bridgePollTimer = null; }
+              btn.disabled = false;
+            });
+          }, 700);
+        }
       } catch (e) {
-        pushLog('[Bridge Error] ' + e.message);
-        showToast('生成失败：' + e.message);
-      } finally {
+        setProgress('bridge', 100, '提交失败：' + e.message, 'fail');
         btn.disabled = false;
       }
     }

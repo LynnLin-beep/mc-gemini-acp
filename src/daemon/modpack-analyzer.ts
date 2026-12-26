@@ -480,6 +480,116 @@ export function createZipBuffer(
   return Buffer.concat([...localParts, centralBuf, eocd]);
 }
 
+/**
+ * Appends or replaces entries in an existing ZIP/JAR archive without re-compressing
+ * untouched entries (preserves META-INF/MANIFEST.MF and all compiled .class bytes verbatim).
+ */
+export function appendOrReplaceZipEntries(
+  baseZip: Buffer,
+  extraEntries: Array<{ name: string; content: Buffer | string }>
+): Buffer {
+  const existing = readZipDirectory(baseZip);
+  const replaceNames = new Set(extraEntries.map((e) => e.name.replace(/\\/g, '/')));
+
+  const localParts: Buffer[] = [];
+  const centralParts: Buffer[] = [];
+  let offset = 0;
+  let totalCount = 0;
+
+  // Locate original central directory to copy untouched entries verbatim
+  const minPos = Math.max(0, baseZip.length - 65557);
+  let eocdOffset = -1;
+  for (let i = baseZip.length - 22; i >= minPos; i--) {
+    if (baseZip.readUInt32LE(i) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  const cdStart = baseZip.readUInt32LE(eocdOffset + 16);
+  let cdCursor = cdStart;
+
+  for (const meta of existing) {
+    if (cdCursor + 46 > baseZip.length || baseZip.readUInt32LE(cdCursor) !== 0x02014b50) break;
+    const nameLen = baseZip.readUInt16LE(cdCursor + 28);
+    const extraLen = baseZip.readUInt16LE(cdCursor + 30);
+    const commentLen = baseZip.readUInt16LE(cdCursor + 32);
+    const cdLen = 46 + nameLen + extraLen + commentLen;
+    const cdEntryCopy = Buffer.from(baseZip.subarray(cdCursor, cdCursor + cdLen));
+    cdCursor += cdLen;
+
+    const normName = meta.name.replace(/\\/g, '/');
+    if (replaceNames.has(normName)) continue;
+
+    const lfh = meta.localHeaderOffset;
+    if (lfh + 30 > baseZip.length || baseZip.readUInt32LE(lfh) !== 0x04034b50) continue;
+    const lNameLen = baseZip.readUInt16LE(lfh + 26);
+    const lExtraLen = baseZip.readUInt16LE(lfh + 28);
+    const flags = baseZip.readUInt16LE(lfh + 6);
+    const dataEnd = lfh + 30 + lNameLen + lExtraLen + meta.compressedSize;
+    if (dataEnd > baseZip.length) continue;
+
+    // Copy local header + payload; clear data-descriptor bit if set and fill known sizes from CD
+    const localSlice = Buffer.from(baseZip.subarray(lfh, dataEnd));
+    if ((flags & 0x08) !== 0) {
+      localSlice.writeUInt16LE(flags & ~0x08, 6);
+      localSlice.writeUInt32LE(cdEntryCopy.readUInt32LE(16), 14); // crc32
+      localSlice.writeUInt32LE(meta.compressedSize, 18);
+      localSlice.writeUInt32LE(meta.uncompressedSize, 22);
+      cdEntryCopy.writeUInt16LE(cdEntryCopy.readUInt16LE(8) & ~0x08, 8);
+    }
+
+    cdEntryCopy.writeUInt32LE(offset, 42);
+    localParts.push(localSlice);
+    centralParts.push(cdEntryCopy);
+    offset += localSlice.length;
+    totalCount += 1;
+  }
+
+  for (const file of extraEntries) {
+    const nameBuf = Buffer.from(file.name.replace(/\\/g, '/'), 'utf8');
+    const raw = typeof file.content === 'string' ? Buffer.from(file.content, 'utf8') : file.content;
+    const compressed = zlib.deflateRawSync(raw);
+    const checksum = crc32(raw);
+
+    const localHeader = Buffer.alloc(30);
+    localHeader.writeUInt32LE(0x04034b50, 0);
+    localHeader.writeUInt16LE(20, 4);
+    localHeader.writeUInt16LE(0x0800, 6);
+    localHeader.writeUInt16LE(8, 8);
+    localHeader.writeUInt32LE(checksum, 14);
+    localHeader.writeUInt32LE(compressed.length, 18);
+    localHeader.writeUInt32LE(raw.length, 22);
+    localHeader.writeUInt16LE(nameBuf.length, 26);
+
+    const cdHeader = Buffer.alloc(46);
+    cdHeader.writeUInt32LE(0x02014b50, 0);
+    cdHeader.writeUInt16LE(20, 4);
+    cdHeader.writeUInt16LE(20, 6);
+    cdHeader.writeUInt16LE(0x0800, 8);
+    cdHeader.writeUInt16LE(8, 10);
+    cdHeader.writeUInt32LE(checksum, 16);
+    cdHeader.writeUInt32LE(compressed.length, 20);
+    cdHeader.writeUInt32LE(raw.length, 24);
+    cdHeader.writeUInt16LE(nameBuf.length, 28);
+    cdHeader.writeUInt32LE(offset, 42);
+
+    localParts.push(localHeader, nameBuf, compressed);
+    centralParts.push(cdHeader, nameBuf);
+    offset += localHeader.length + nameBuf.length + compressed.length;
+    totalCount += 1;
+  }
+
+  const centralBuf = Buffer.concat(centralParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(totalCount, 8);
+  eocd.writeUInt16LE(totalCount, 10);
+  eocd.writeUInt32LE(centralBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+
+  return Buffer.concat([...localParts, centralBuf, eocd]);
+}
+
 async function collectDirFiles(
   rootDir: string,
   zipPrefix: string,
