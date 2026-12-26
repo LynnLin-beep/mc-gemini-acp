@@ -151,7 +151,24 @@ MC_AUTO_LOGIN_DELAY_MS=1500
 
 ---
 
-### 7. Docker 一键部署（无头 Linux / 持久化登录缓存与单窗口会话）
+### 7. Docker 一键部署（懒人脚本 / 预构建镜像 / 无头 Linux）
+
+#### 方式 A：一条命令懒人安装（推荐）
+
+在任意装有 Docker 的 Linux / macOS 机器直接粘贴运行，自动引导填写 MC 服务器地址、账号模式、生成固定 `DAEMON_TOKEN`、创建持久化目录并拉起容器（优先拉取 GitHub Actions 自动构建的 `ghcr.io/lynnlin-beep/mc-gemini-acp` 预构建镜像，未拉取到时自动本地构建）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/LynnLin-beep/mc-gemini-acp/main/scripts/install-docker.sh | bash
+```
+
+全自动无人值守（免交互）示例：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/LynnLin-beep/mc-gemini-acp/main/scripts/install-docker.sh | \
+  MC_HOST=127.0.0.1 MC_PORT=25565 MC_USERNAME=GeminiPlayer DEPLOY_MODE=acp bash -s -- --yes
+```
+
+#### 方式 B：手动 Docker Compose 部署
 
 项目内置了多阶段构建 [Dockerfile](Dockerfile)（自带 `tini` 优雅停机、非 root `node` 用户、内置健康检查和可选 `@google/gemini-cli`）与 [docker-compose.yml](docker-compose.yml)：
 

@@ -6,7 +6,7 @@ services:
       dockerfile: Dockerfile
       args:
         INSTALL_GEMINI_CLI: "true"
-    image: mc-gemini-acp:latest
+    image: ghcr.io/lynnlin-beep/mc-gemini-acp:latest
     container_name: mc-gemini-acp
     restart: unless-stopped
     env_file:
@@ -46,7 +46,7 @@ services:
       dockerfile: Dockerfile
       args:
         INSTALL_GEMINI_CLI: "false"
-    image: mc-gemini-acp:daemon
+    image: ghcr.io/lynnlin-beep/mc-gemini-acp:daemon
     container_name: mc-gemini-daemon
     restart: unless-stopped
     env_file:
