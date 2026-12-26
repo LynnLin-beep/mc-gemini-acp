@@ -13,5 +13,7 @@ memory.json
 .mc-auth-cache
 .mc-acp-session.json
 tests
-mod-bridge
+mod-bridge/*/.gradle
+mod-bridge/*/build
+mod-bridge/*/run
 coverage

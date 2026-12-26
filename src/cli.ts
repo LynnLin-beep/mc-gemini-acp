@@ -5,6 +5,8 @@ import { listToolMetadata } from './bot/tool-registry.js';
 import { ModBridgeController } from './bridge/mod-bridge-controller.js';
 import { SUPPORTED_MOD_VERSION_MATRIX } from './bridge/version-compat.js';
 import { BotDaemonServer } from './daemon/server.js';
+import { ManagedBotBackend } from './daemon/connection-manager.js';
+import { FallbackPlanner } from './acp/fallback-planner.js';
 import { startMcpStdioServer } from './mcp/server.js';
 import { startMcpHttpServer } from './mcp/http-handler.js';
 import { AcpMinecraftBridge } from './acp/bridge.js';
@@ -252,10 +254,8 @@ async function main(): Promise<void> {
   }
 
   if (command === 'daemon') {
-    const controller: IBotBackend =
-      config.backend === 'mod_bridge'
-        ? new ModBridgeController(config)
-        : new BotController({ config });
+    const manager = new ManagedBotBackend(config);
+    const planner = new FallbackPlanner(config);
     const daemon = new BotDaemonServer({
       host: config.daemon.host,
       port: config.daemon.port,
@@ -264,24 +264,49 @@ async function main(): Promise<void> {
       mcpSessionMode: config.mcpHttp.sessionMode,
       mcpFixedSessionId: config.mcpHttp.fixedSessionId,
       geyserPrefix: config.mc.geyserPrefix,
-      controller,
+      controller: manager,
+      manager,
+      promptHandler: async (text, persona) => {
+        const snap = manager.getSnapshot();
+        const fullPrompt = persona
+          ? `【人格设定：${persona.name}】${persona.prompt}\n\n【用户指令】${text}`
+          : text;
+        const decision = await planner.plan(fullPrompt, [], snap);
+        if (!decision) {
+          return {
+            ok: false,
+            reply:
+              '当前为纯 Daemon 模式且未配置可用的 Gemini/OpenAI API 密钥。你可以在 .env 配置 GEMINI_API_KEY，或切换到 mc-gemini-acp 模式直接共用容器内 Gemini CLI ACP 会话窗口。',
+          };
+        }
+        await planner.executeDecision(manager, decision, () => false);
+        return {
+          ok: true,
+          reply:
+            decision.say ||
+            `已执行工具：${decision.toolCalls.map((t) => t.name).join(', ') || '无'}`,
+          engine: decision.engine,
+          toolCalls: decision.toolCalls.map((t) => t.name),
+          sessionId: null,
+        };
+      },
     });
     const { url } = await daemon.start();
-    await controller.connect();
+    await manager.connect();
     console.log(`[Daemon] Ready at ${url} (backend=${config.backend})`);
     console.log(`[Web Panel] ${url}/?token=${daemon.token}`);
     console.log(`[Web/Remote MCP] ${url}/mcp`);
     console.log(`[Daemon] MC_DAEMON_URL=${url}`);
     console.log(`[Daemon] MC_DAEMON_TOKEN=${daemon.token}`);
-    if (controller instanceof ModBridgeController) {
-      console.log(`[ModBridge] WebSocket URL: ${controller.wsUrl}`);
-      console.log(`[ModBridge] MOD_BRIDGE_TOKEN=${controller.token}`);
+    if (manager.activeBackend instanceof ModBridgeController) {
+      console.log(`[ModBridge] WebSocket URL: ${manager.activeBackend.wsUrl}`);
+      console.log(`[ModBridge] MOD_BRIDGE_TOKEN=${manager.activeBackend.token}`);
     }
-    controller.on('bot_event', (ev) => {
+    manager.on('bot_event', (ev) => {
       console.log(`[MC][${ev.type}] ${ev.summary}`);
     });
     registerShutdown(async () => {
-      await controller.disconnect();
+      await manager.disconnect();
       await daemon.stop();
     });
     return;

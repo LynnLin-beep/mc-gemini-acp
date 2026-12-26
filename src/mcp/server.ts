@@ -20,6 +20,7 @@ export function createMinecraftMcpServer(
   backend: {
     getState: () => Promise<BotSnapshot>;
     callTool: (name: string, args: Record<string, unknown>) => Promise<ActionResult>;
+    getActivePersona?: () => Promise<{ name: string; prompt: string } | null>;
   },
   options: { geyserPrefix?: string } = {}
 ): McpServer {
@@ -50,9 +51,12 @@ export function createMinecraftMcpServer(
   });
 
   // Expose cross-client shared persistent memory (waypoints, notes, episodes, active plan,
-  // shared chests, mood, and recent chat) so Web MCP and CLI sessions share one continuous context.
+  // shared chests, mood, active persona, and recent chat) so Web MCP and CLI sessions share one continuous context.
   server.resource('minecraft-memory', 'minecraft://memory', async (uri) => {
-    const snapshot = await backend.getState();
+    const [snapshot, activePersona] = await Promise.all([
+      backend.getState(),
+      backend.getActivePersona?.().catch(() => null) ?? Promise.resolve(null),
+    ]);
     return {
       contents: [
         {
@@ -61,7 +65,8 @@ export function createMinecraftMcpServer(
           text: JSON.stringify(
             {
               continuityHint:
-                'Shared persistent Minecraft memory synced across ACP, CLI MCP, and Web Streamable HTTP MCP. Continue seamlessly from this context without re-introducing yourself.',
+                'Shared persistent Minecraft memory synced across ACP, CLI MCP, and Web Streamable HTTP MCP. Follow activePersona (if set) and continue seamlessly from this context without re-introducing yourself.',
+              activePersona,
               bot: {
                 username: snapshot.username,
                 connected: snapshot.connected,

@@ -6,7 +6,8 @@ import { BotController } from '../bot/bot-controller.js';
 import { isStopFastCommand, tryHandleFastCommand } from '../bot/fast-commands.js';
 import { formatSnapshotCompact } from '../bot/perception.js';
 import { ModBridgeController } from '../bridge/mod-bridge-controller.js';
-import { BotDaemonServer } from '../daemon/server.js';
+import { ManagedBotBackend } from '../daemon/connection-manager.js';
+import { BotDaemonServer, type WebPromptResult } from '../daemon/server.js';
 import type { BotEvent, IBotBackend } from '../types.js';
 import { AcpClient } from './client.js';
 import { FallbackPlanner, type PlannerTelemetry } from './fallback-planner.js';
@@ -48,6 +49,7 @@ export interface BridgeOptions {
  */
 export class AcpMinecraftBridge {
   public readonly controller: IBotBackend;
+  public readonly manager: ManagedBotBackend | null;
   public readonly daemon: BotDaemonServer;
   public readonly acp: AcpClient;
   private readonly fallbackPlanner: FallbackPlanner;
@@ -79,11 +81,13 @@ export class AcpMinecraftBridge {
     this.logFn = options.logger ?? ((line) => console.log(line));
     this.botEventListener = (event: BotEvent) => this.onBotEvent(event);
     this.fallbackPlanner = new FallbackPlanner(options.config);
-    this.controller =
-      options.controller ??
-      (options.config.backend === 'mod_bridge'
-        ? new ModBridgeController(options.config)
-        : new BotController({ config: options.config }));
+    if (options.controller) {
+      this.controller = options.controller;
+      this.manager = options.controller instanceof ManagedBotBackend ? options.controller : null;
+    } else {
+      this.manager = new ManagedBotBackend(options.config);
+      this.controller = this.manager;
+    }
     this.daemon = new BotDaemonServer({
       host: options.config.daemon.host,
       port: options.config.daemon.port,
@@ -93,6 +97,8 @@ export class AcpMinecraftBridge {
       mcpFixedSessionId: options.config.mcpHttp.fixedSessionId,
       geyserPrefix: options.config.mc.geyserPrefix,
       controller: this.controller,
+      manager: this.manager ?? undefined,
+      promptHandler: (text, persona) => this.sendWebPrompt(text, persona),
       telemetryProvider: () => ({
         ...this.telemetry,
         acpSessionId: this.acp.currentSessionId,
@@ -131,12 +137,16 @@ export class AcpMinecraftBridge {
       this.controller.on('bot_event', this.botEventListener);
 
       // 3. Connect selected Minecraft backend (Mineflayer OR ModBridge WebSocket server)
-      if (this.controller instanceof ModBridgeController) {
+      const underlying =
+        this.controller instanceof ManagedBotBackend
+          ? this.controller.activeBackend
+          : this.controller;
+      if (underlying instanceof ModBridgeController) {
         await this.controller.connect();
         this.logFn(
-          `[ModBridge] Listening for Fabric/NeoForge companion mod at ${this.controller.wsUrl}`
+          `[ModBridge] Listening for Fabric/NeoForge companion mod at ${underlying.wsUrl}`
         );
-        this.logFn(`[ModBridge] Auth Token: ${this.controller.token}`);
+        this.logFn(`[ModBridge] Auth Token: ${underlying.token}`);
       } else {
         this.logFn(
           `[MC] Connecting as "${this.options.config.mc.username}" to ${this.options.config.mc.host}:${this.options.config.mc.port} (${this.options.config.mc.auth}, profile=${this.options.config.mc.profile})...`
@@ -236,13 +246,23 @@ export class AcpMinecraftBridge {
   }
 
   async sendManualPrompt(text: string): Promise<void> {
+    await this.sendWebPrompt(text, null);
+  }
+
+  async sendWebPrompt(
+    text: string,
+    persona?: { name: string; prompt: string } | null
+  ): Promise<WebPromptResult> {
     const snap = this.controller.getSnapshot();
-    const prompt = [
-      `【终端操作员指令】${text}`,
+    const parts = [
+      persona
+        ? `【当前启用人格/Gem：${persona.name}】请严格遵循以下人格设定回复与行动：${persona.prompt}`
+        : null,
+      `【WebUI/终端操作员指令】${text}`,
       '',
-      formatSnapshotCompact(snap),
-    ].join('\n');
-    await this.runAcpTurn(prompt, true, []);
+      formatSnapshotCompact(snap, this.options.config.mc.geyserPrefix),
+    ].filter((v): v is string => v !== null);
+    return this.runAcpTurn(parts.join('\n'), true, []);
   }
 
   private buildMcpServerDefinition(daemonUrl: string, token: string): AcpMcpServerStdio {
@@ -427,8 +447,14 @@ export class AcpMinecraftBridge {
     prompt: string,
     allowChatFallback: boolean,
     sourceEvents: BotEvent[] = []
-  ): Promise<void> {
-    if (this.processingTurn || this.shuttingDown) return;
+  ): Promise<WebPromptResult> {
+    if (this.processingTurn || this.shuttingDown) {
+      return {
+        ok: false,
+        reply: 'AI 当前正在处理上一条指令，请稍候再试。',
+        sessionId: this.acp.currentSessionId,
+      };
+    }
     this.processingTurn = true;
     const myEpoch = this.requestEpoch;
     const startedAt = Date.now();
@@ -441,7 +467,12 @@ export class AcpMinecraftBridge {
       const result = await this.acp.prompt(prompt);
       if (myEpoch !== this.requestEpoch) {
         this.logFn('[ACP] Discarded stale ACP response after newer interruption.');
-        return;
+        return {
+          ok: false,
+          reply: '该回合已被更新的急停/指令取消。',
+          engine: 'acp',
+          sessionId: this.acp.currentSessionId,
+        };
       }
 
       this.telemetry.lastEngine = 'acp';
@@ -469,6 +500,13 @@ export class AcpMinecraftBridge {
           await this.controller.sendChat(cleaned).catch(() => undefined);
         }
       }
+      return {
+        ok: true,
+        reply: result.text || (result.toolCalls.length > 0 ? `已执行工具：${result.toolCalls.join(', ')}` : '已执行完毕。'),
+        engine: 'acp',
+        toolCalls: result.toolCalls,
+        sessionId: this.acp.currentSessionId,
+      };
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
       this.telemetry.lastError = errMsg;
@@ -488,8 +526,22 @@ export class AcpMinecraftBridge {
             decision,
             () => myEpoch !== this.requestEpoch || this.shuttingDown
           );
+          return {
+            ok: true,
+            reply:
+              decision.say ||
+              `已通过回退引擎 (${decision.engine}) 执行：${decision.toolCalls.map((t) => t.name).join(', ')}`,
+            engine: decision.engine,
+            toolCalls: decision.toolCalls.map((t) => t.name),
+            sessionId: this.acp.currentSessionId,
+          };
         }
       }
+      return {
+        ok: false,
+        reply: `执行失败：${errMsg}`,
+        sessionId: this.acp.currentSessionId,
+      };
     } finally {
       this.processingTurn = false;
       if (this.eventQueue.length > 0 && !this.shuttingDown) {

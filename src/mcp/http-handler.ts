@@ -15,6 +15,7 @@ export type McpHttpSessionMode = 'stateful' | 'stateless';
 export interface McpBackendAdapter {
   getState: () => Promise<BotSnapshot>;
   callTool: (name: string, args: Record<string, unknown>) => Promise<ActionResult>;
+  getActivePersona?: () => Promise<{ name: string; prompt: string } | null>;
 }
 
 export interface StreamableHttpMcpOptions {

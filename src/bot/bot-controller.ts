@@ -19,6 +19,7 @@ import type {
 } from '../types.js';
 import { BotMemory } from './memory.js';
 import { buildBotSnapshot, HOSTILE_MOBS, roundPos } from './perception.js';
+import { extractMcChatText } from '../daemon/server-probe.js';
 import { BotSkills } from './skills.js';
 import { TaskManager } from './task-manager.js';
 import { dispatchTool } from './tool-registry.js';
@@ -426,10 +427,13 @@ export class BotController extends EventEmitter implements IBotBackend {
       }
     });
 
-    bot.on('kicked', (reason: string) => {
+    bot.on('kicked', (reason: unknown) => {
       this.connected = false;
-      this.emitBotEvent('kicked', 'urgent', `被服务器踢出: ${String(reason)}`, {
-        reason: String(reason),
+      const readable =
+        extractMcChatText(reason).trim() ||
+        (typeof reason === 'string' ? reason : JSON.stringify(reason));
+      this.emitBotEvent('kicked', 'urgent', `被服务器踢出: ${readable}`, {
+        reason: readable,
       });
     });
 

@@ -26,6 +26,7 @@ RUN if [ "$INSTALL_GEMINI_CLI" = "true" ]; then \
     fi
 
 COPY --from=builder /app/dist ./dist
+COPY mod-bridge ./mod-bridge
 COPY .env.example ./
 
 RUN mkdir -p /app/data /app/data/.mc-auth-cache /home/node/.gemini \

@@ -1,8 +1,10 @@
+export type ModLoaderName = 'fabric' | 'forge' | 'neoforge';
+
 export interface McVersionSupportEntry {
   mcVersion: string;
   javaVersion: 17 | 21;
   mineflayerSupported: boolean;
-  loaders: Array<'fabric' | 'forge' | 'neoforge'>;
+  loaders: ModLoaderName[];
   notes: string;
 }
 
@@ -77,6 +79,32 @@ export function isVersionAtLeast(version: string | undefined, target: string): b
   const p = parseMcVersion(version);
   if (!p) return true;
   return compareMcVersion(p.raw, target) >= 0;
+}
+
+export function resolveVersionProfile(mcVersion?: string): McVersionSupportEntry {
+  const parsed = parseMcVersion(mcVersion);
+  if (!parsed) {
+    return SUPPORTED_MOD_VERSION_MATRIX.find((e) => e.mcVersion === '1.21.1') ?? SUPPORTED_MOD_VERSION_MATRIX[0];
+  }
+  const exact = SUPPORTED_MOD_VERSION_MATRIX.find((e) => e.mcVersion === `${parsed.major}.${parsed.minor}.${parsed.patch}`);
+  if (exact) return exact;
+
+  // Pick closest supported version by minor/patch distance
+  let best = SUPPORTED_MOD_VERSION_MATRIX[0];
+  let bestDist = Infinity;
+  for (const entry of SUPPORTED_MOD_VERSION_MATRIX) {
+    const ep = parseMcVersion(entry.mcVersion)!;
+    const dist = Math.abs((ep.major - parsed.major) * 10000 + (ep.minor - parsed.minor) * 100 + (ep.patch - parsed.patch));
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = entry;
+    }
+  }
+  return best;
+}
+
+export function getModBuildCommand(loader: ModLoaderName, mcVersion: string): string {
+  return `cd mod-bridge/${loader} && gradle build -Pmc_version=${mcVersion}`;
 }
 
 /**
