@@ -26,7 +26,7 @@ export function buildBootstrapPrompt(config: AppConfig, snapshot: BotSnapshot): 
     `7. 如果服务器通过 GeyserMC + Floodgate 支持基岩版（BE）玩家跨平台进入（通常名字带 "${config.mc.geyserPrefix || '.'}" 前缀并标注 [BE]），聊天回复保持简短清晰适配手机/平板屏幕，不要让对方按 Java 专属的 F3 调试快捷键。`,
     ...(config.backend === 'mod_bridge'
       ? [
-          '7. 当前运行在 Mod 整合包桥接模式（mod_bridge）：你可以调用 `mc_list_mods` 查看服务器已安装的 Mod、`mc_get_block_nbt` 读取模组机器/容器状态、`mc_mod_action` 调用桥接 Mod 暴露的模组专属操作，物品和方块支持完整命名空间 ID（如 `create:andesite_alloy`）。',
+          '8. 当前运行在 Mod 整合包桥接模式（mod_bridge）：你可以调用 `mc_list_mods` 查看服务器已安装的 Mod、`mc_get_block_nbt` 读取模组机器/容器状态、`mc_mod_action` 调用桥接 Mod 暴露的模组专属操作，物品和方块支持完整命名空间 ID（如 `create:andesite_alloy`）。',
         ]
       : []),
     '',

@@ -326,8 +326,11 @@ export class BotController extends EventEmitter implements IBotBackend {
       );
     });
 
-    // Listen to raw server system messages for AuthMe / LoginSecurity / nLogin prompts
-    bot.on('messagestr', (message: string) => {
+    // Listen to raw server system messages for AuthMe / LoginSecurity / nLogin prompts.
+    // Mineflayer also emits `messagestr` for player chat (position === 'chat'); chat must
+    // never be able to trigger /login (password leak) or spoof a login success message.
+    bot.on('messagestr', (message: string, messagePosition?: string) => {
+      if (messagePosition === 'chat') return;
       this.handleServerAuthMessage(bot, message);
     });
 
@@ -562,6 +565,19 @@ export class BotController extends EventEmitter implements IBotBackend {
       if (this.modes.auto_eat && !this.taskManager.getActiveTask()) {
         if ((bot.food ?? 20) <= 15 || ((bot.health ?? 20) <= 14 && (bot.food ?? 20) < 20)) {
           await this.skills.eatFood().catch(() => undefined);
+        }
+      }
+
+      if (
+        this.modes.auto_armor &&
+        !this.taskManager.getActiveTask() &&
+        this.allowCooldown('auto_armor', 5000)
+      ) {
+        const armorManager = (
+          bot as unknown as { armorManager?: { equipAll?: () => Promise<void> } }
+        ).armorManager;
+        if (armorManager?.equipAll) {
+          await armorManager.equipAll().catch(() => undefined);
         }
       }
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { loadConfig, type CliOverrides } from './config.js';
+import { loadConfig, splitArgs, type CliOverrides } from './config.js';
 import { BotController } from './bot/bot-controller.js';
 import { listToolMetadata } from './bot/tool-registry.js';
 import { ModBridgeController } from './bridge/mod-bridge-controller.js';
@@ -77,7 +77,7 @@ function toOverrides(flags: Record<string, string | boolean>): CliOverrides {
     modBridgePort: num('mod-bridge-port'),
     modBridgeToken: str('mod-bridge-token'),
     agentCommand: str('agent-cmd'),
-    agentArgs: agentArgsRaw ? agentArgsRaw.split(/\s+/).filter(Boolean) : undefined,
+    agentArgs: agentArgsRaw ? splitArgs(agentArgsRaw) : undefined,
     sessionCwd: str('cwd'),
     daemonHost: str('daemon-host'),
     daemonPort: num('daemon-port'),

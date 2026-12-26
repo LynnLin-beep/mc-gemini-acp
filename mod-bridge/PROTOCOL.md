@@ -1,7 +1,7 @@
 # mc-gemini-mod-bridge v1 协议规范
 
 当 `MC_BACKEND=mod_bridge` 时，`mc-gemini-acp` 会在本地启动一个带 Bearer 鉴权的 RFC 6455 WebSocket 服务（默认 `ws://127.0.0.1:38476/ws`）。
-任意 **Fabric / NeoForge / Forge 模组**（无论是服务端假人 Mod，还是运行在整合包客户端内的辅助 Mod）只要连接该端点并发送以下 JSON 帧，即可立刻接入 **Gemini ACP 大脑 + 52 个 MCP 工具**！
+任意 **Fabric / NeoForge / Forge 模组**（无论是服务端假人 Mod，还是运行在整合包客户端内的辅助 Mod）只要连接该端点并发送以下 JSON 帧，即可立刻接入 **Gemini ACP 大脑 + 56 个 MCP 工具**！
 
 ---
 

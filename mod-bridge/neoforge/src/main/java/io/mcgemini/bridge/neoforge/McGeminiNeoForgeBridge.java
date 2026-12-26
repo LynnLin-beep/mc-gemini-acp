@@ -5,6 +5,9 @@ import com.google.gson.JsonObject;
 import io.mcgemini.bridge.core.BridgeConfig;
 import io.mcgemini.bridge.core.BridgeWsClient;
 import io.mcgemini.bridge.core.ProtocolModels;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
@@ -19,7 +22,6 @@ import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.ServerChatEvent;
 import net.neoforged.neoforge.event.server.ServerStartedEvent;
 import net.neoforged.neoforge.event.server.ServerStoppingEvent;
-import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -34,7 +36,7 @@ public final class McGeminiNeoForgeBridge {
     private final BridgeConfig config;
     private BridgeWsClient wsClient;
     private volatile MinecraftServer currentServer;
-    private int tickCounter = 0;
+    private ScheduledExecutorService stateScheduler;
 
     public McGeminiNeoForgeBridge() {
         this.config = BridgeConfig.loadOrCreate(FMLPaths.CONFIGDIR.get());
@@ -46,10 +48,44 @@ public final class McGeminiNeoForgeBridge {
         this.currentServer = event.getServer();
         this.wsClient = new BridgeWsClient(config, this::sendHello, this::handleNodeMessage, LOGGER::info);
         this.wsClient.start();
+
+        // A wall-clock scheduler that hops back onto the server thread via
+        // MinecraftServer#execute works on both NeoForge 20.4 (TickEvent.Phase)
+        // and 21.x (ServerTickEvent.Post), whose tick event types are incompatible.
+        long periodMs = Math.max(10, config.syncIntervalTicks) * 50L;
+        this.stateScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "mc-gemini-state-sync");
+            t.setDaemon(true);
+            return t;
+        });
+        this.stateScheduler.scheduleAtFixedRate(() -> {
+            MinecraftServer server = this.currentServer;
+            BridgeWsClient client = this.wsClient;
+            if (server == null || client == null || !client.isConnected()) {
+                return;
+            }
+            try {
+                server.execute(() -> {
+                    if (this.wsClient != client || !client.isConnected()) {
+                        return;
+                    }
+                    ServerPlayer player = server.getPlayerList().getPlayerByName(config.botUsername);
+                    if (player != null) {
+                        client.sendJson(ProtocolModels.stateUpdate(null, serializePlayer(player)));
+                    }
+                });
+            } catch (RuntimeException ignored) {
+                // Server is stopping; onServerStopping will dispose the scheduler.
+            }
+        }, periodMs, periodMs, TimeUnit.MILLISECONDS);
     }
 
     @SubscribeEvent
     public void onServerStopping(ServerStoppingEvent event) {
+        if (this.stateScheduler != null) {
+            this.stateScheduler.shutdownNow();
+            this.stateScheduler = null;
+        }
         if (this.wsClient != null) {
             this.wsClient.stop();
             this.wsClient = null;
@@ -63,18 +99,6 @@ public final class McGeminiNeoForgeBridge {
         String sender = event.getPlayer().getName().getString();
         if (sender.equalsIgnoreCase(config.botUsername)) return;
         wsClient.sendJson(ProtocolModels.chatEvent(sender, event.getRawText(), false));
-    }
-
-    @SubscribeEvent
-    public void onServerTick(ServerTickEvent.Post event) {
-        if (wsClient == null || !wsClient.isConnected()) return;
-        tickCounter++;
-        if (tickCounter < Math.max(10, config.syncIntervalTicks)) return;
-        tickCounter = 0;
-
-        ServerPlayer player = event.getServer().getPlayerList().getPlayerByName(config.botUsername);
-        if (player == null) return;
-        wsClient.sendJson(ProtocolModels.stateUpdate(null, serializePlayer(player)));
     }
 
     private void sendHello() {

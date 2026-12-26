@@ -161,7 +161,7 @@ export async function startMcpHttpServer(options: McpHttpServerStartOptions): Pr
   }
 
   const server = http.createServer((req, res) => {
-    const url = new URL(req.url ?? '/', `http://${req.headers.host ?? '127.0.0.1'}`);
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
     applyMcpCorsHeaders(res, options.corsOrigin ?? '*');
 
     if ((req.method ?? '').toUpperCase() === 'OPTIONS') {
@@ -182,7 +182,7 @@ export async function startMcpHttpServer(options: McpHttpServerStartOptions): Pr
 
     // Auth check: Authorization: Bearer <token> OR ?token=<token>
     const authHeader = req.headers.authorization;
-    const bearer = authHeader?.startsWith('Bearer ') ? authHeader.slice('Bearer '.length).trim() : null;
+    const bearer = authHeader?.match(/^Bearer\s+(.+)$/i)?.[1].trim() ?? null;
     const queryToken = url.searchParams.get('token');
     const provided = bearer ?? queryToken;
     if (!provided || !safeTokenEquals(provided, options.token)) {

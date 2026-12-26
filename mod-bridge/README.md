@@ -18,6 +18,16 @@
 
 ---
 
+---
+
+## 伴生 Mod 当前能力边界
+
+Node 端始终向 ACP/MCP 暴露全部 56 个 `mc_*` 工具，但只有状态、路标、笔记、计划、心情、Mod 列表等工具在 Node 本地执行；其余玩家动作会通过 `execute_action` 转发给伴生 Mod。
+
+- **Fabric 模板**：已实现 `mc_chat`、`mc_whisper`、`mc_run_command`、`mc_look_at`、`mc_equip`、`mc_activate_block`、`mc_use_held_item`、`mc_get_block_nbt`、`mc_mod_action`、`mc_stop`。
+- **Forge / NeoForge 模板**：目前只实现 `mc_chat`、`mc_run_command`、`mc_stop`。
+- 未实现的工具会返回 `NOT_IMPLEMENTED`。寻路、挖矿、采集、合成、建造、战斗、种田、钓鱼等动作需要按整合包版本在伴生 Mod 中自行扩展（或接入 Baritone 等寻路库）。
+
 ## 一键按目标版本构建 `.jar`
 
 ```bash

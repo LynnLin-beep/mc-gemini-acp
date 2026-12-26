@@ -28,6 +28,7 @@ public final class BridgeWsClient {
     private final HttpClient httpClient;
     private final ScheduledExecutorService scheduler;
     private final AtomicBoolean running = new AtomicBoolean(false);
+    private final AtomicBoolean reconnectScheduled = new AtomicBoolean(false);
     private volatile WebSocket socket;
 
     public BridgeWsClient(
@@ -58,6 +59,7 @@ public final class BridgeWsClient {
 
     public void stop() {
         running.set(false);
+        reconnectScheduled.set(false);
         WebSocket ws = this.socket;
         this.socket = null;
         if (ws != null) {
@@ -90,13 +92,30 @@ public final class BridgeWsClient {
         if (!running.get()) {
             return;
         }
-        URI uri = URI.create(config.wsUrl);
+        URI uri;
+        try {
+            uri = URI.create(config.wsUrl);
+        } catch (Exception e) {
+            logger.accept("[mc-gemini-bridge] Invalid wsUrl '" + config.wsUrl + "': " + e.getMessage());
+            scheduleReconnect();
+            return;
+        }
         logger.accept("[mc-gemini-bridge] Connecting to " + uri + " ...");
         httpClient.newWebSocketBuilder()
                 .header("Authorization", "Bearer " + config.token)
                 .connectTimeout(Duration.ofSeconds(10))
                 .buildAsync(uri, new ListenerImpl())
                 .whenComplete((ws, err) -> {
+                    if (!running.get()) {
+                        if (ws != null) {
+                            try {
+                                ws.sendClose(WebSocket.NORMAL_CLOSURE, "Client stopped");
+                            } catch (Exception ignored) {
+                                // ignore close failure during shutdown
+                            }
+                        }
+                        return;
+                    }
                     if (err != null) {
                         logger.accept("[mc-gemini-bridge] Connect failed (" + err.getMessage() + "), retrying in 5s...");
                         scheduleReconnect();
@@ -112,7 +131,23 @@ public final class BridgeWsClient {
         if (!running.get()) {
             return;
         }
-        scheduler.schedule(this::connectNow, 5, TimeUnit.SECONDS);
+        // A failed socket can fire both onError and onClose (or fail before open);
+        // collapse those signals into a single pending reconnect attempt.
+        if (!reconnectScheduled.compareAndSet(false, true)) {
+            return;
+        }
+        scheduler.schedule(() -> {
+            reconnectScheduled.set(false);
+            connectNow();
+        }, 5, TimeUnit.SECONDS);
+    }
+
+    private void handleDisconnect(WebSocket webSocket) {
+        // Ignore callbacks from a superseded socket so they cannot null out a newer connection.
+        if (this.socket == webSocket) {
+            this.socket = null;
+            scheduleReconnect();
+        }
     }
 
     private final class ListenerImpl implements WebSocket.Listener {

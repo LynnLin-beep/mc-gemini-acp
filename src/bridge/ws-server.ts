@@ -47,7 +47,9 @@ export class WsPeer extends EventEmitter {
     socket.on('data', (chunk: Buffer) => this.onData(chunk));
     socket.on('close', () => this.markClosed());
     socket.on('error', (err) => {
-      this.emit('error', err);
+      // A socket error is a normal disconnect path. Emitting 'error' without a
+      // listener would throw from EventEmitter and take down the whole daemon.
+      if (this.listenerCount('error') > 0) this.emit('error', err);
       this.markClosed();
     });
   }
@@ -201,7 +203,7 @@ export class SimpleWsServer extends EventEmitter {
 
   async start(): Promise<{ wsUrl: string; port: number }> {
     this.httpServer = http.createServer((req, res) => {
-      const url = new URL(req.url ?? '/', `http://${req.headers.host ?? '127.0.0.1'}`);
+      const url = new URL(req.url ?? '/', 'http://127.0.0.1');
       if (req.method === 'GET' && url.pathname === '/health') {
         const body = JSON.stringify({
           ok: true,
@@ -260,8 +262,9 @@ export class SimpleWsServer extends EventEmitter {
 
   private isAuthorized(req: IncomingMessage, url: URL): boolean {
     const authHeader = req.headers.authorization;
-    if (authHeader?.startsWith('Bearer ')) {
-      return safeTokenEquals(authHeader.slice('Bearer '.length).trim(), this.options.token);
+    const bearer = authHeader?.match(/^Bearer\s+(.+)$/i);
+    if (bearer) {
+      return safeTokenEquals(bearer[1].trim(), this.options.token);
     }
     const queryToken = url.searchParams.get('token');
     if (queryToken) {
@@ -271,7 +274,7 @@ export class SimpleWsServer extends EventEmitter {
   }
 
   private handleUpgrade(req: IncomingMessage, socket: Socket, head: Buffer): void {
-    const url = new URL(req.url ?? '/', `http://${req.headers.host ?? '127.0.0.1'}`);
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
     if (!this.isAuthorized(req, url)) {
       socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
       socket.destroy();

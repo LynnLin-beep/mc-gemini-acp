@@ -18,7 +18,7 @@
 ┌────────────────────────────────────────────────────────────────────┐
 │  BotDaemonServer (127.0.0.1:38475, HTTP + SSE, Bearer Token)       │
 └──────────────────┬───────────────────────────────────┬─────────────┘
-                   │ MCP stdio (52 tools + resource)   │ Live Events
+                   │ MCP stdio (56 tools + resource)   │ Live Events
 ┌──────────────────▼───────────┐       ┌───────────────▼─────────────┐
 │  Minecraft MCP Server        │       │  AcpMinecraftBridge         │
 └──────────────────▲───────────┘       └───────────────┬─────────────┘
@@ -93,6 +93,7 @@ MC_AUTO_LOGIN_DELAY_MS=1500
    ```
    - 多版本构建矩阵与说明：见 `mod-bridge/README.md`
    - 完整 WebSocket 协议文档：见 `mod-bridge/PROTOCOL.md`
+   - 注意：Node 端会暴露全部 56 个工具，但伴生 Mod 模板只实现了部分玩家动作（详见 `mod-bridge/README.md` 的「能力边界」）。
 
 ---
 
@@ -101,7 +102,7 @@ MC_AUTO_LOGIN_DELAY_MS=1500
 - **完整 ACP 联机模式（推荐）**：`npm start`（或 `node dist/cli.js play`）
 - **独立 MCP Server 模式**（挂载进现有 Gemini CLI / Antigravity / Cursor）：`node dist/cli.js mcp --embedded`
 - **持久化 Daemon 模式**：`npm run daemon`
-- **查看全部 52 个内置工具**：`node dist/cli.js tools`
+- **查看全部 56 个内置工具**：`node dist/cli.js tools`
 
 ---
 

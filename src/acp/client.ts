@@ -91,6 +91,13 @@ export class AcpClient extends EventEmitter {
     });
     this.proc = proc;
 
+    // A broken stdin pipe (e.g. the agent exits mid-write) must not surface as an
+    // unhandled 'error' event on the ChildProcess stream.
+    proc.stdin.on('error', (err: Error) => {
+      this.log('debug', `[agent stdin error] ${err.message}`);
+      this.rejectAllPending(new Error(`ACP agent stdin error: ${err.message}`));
+    });
+
     proc.stderr.on('data', (chunk: Buffer) => {
       const text = chunk.toString('utf8').trim();
       if (text) {
@@ -101,7 +108,7 @@ export class AcpClient extends EventEmitter {
 
     proc.on('error', (err) => {
       this.rejectAllPending(new Error(`ACP agent spawn error: ${err.message}`));
-      this.emit('error', err);
+      if (this.listenerCount('error') > 0) this.emit('error', err);
     });
 
     proc.on('exit', (code, signal) => {
@@ -120,43 +127,50 @@ export class AcpClient extends EventEmitter {
     this.rl.on('line', (line) => this.handleLine(line));
 
     // 1. Handshake: initialize
-    const init = (await this.sendRequest(
-      'initialize',
-      {
-        protocolVersion: ACP_PROTOCOL_VERSION,
-        clientCapabilities: {
-          fs: { readTextFile: false, writeTextFile: false },
-          terminal: false,
+    try {
+      const init = (await this.sendRequest(
+        'initialize',
+        {
+          protocolVersion: ACP_PROTOCOL_VERSION,
+          clientCapabilities: {
+            fs: { readTextFile: false, writeTextFile: false },
+            terminal: false,
+          },
+          clientInfo: {
+            name: 'mc-gemini-acp',
+            title: 'Minecraft Gemini ACP Bridge',
+            version: '1.0.0',
+          },
         },
-        clientInfo: {
-          name: 'mc-gemini-acp',
-          title: 'Minecraft Gemini ACP Bridge',
-          version: '1.0.0',
+        30_000
+      )) as AcpInitializeResult;
+      this.initInfo = init;
+
+      // 2. Create session with our Minecraft MCP server attached
+      const session = (await this.sendRequest(
+        'session/new',
+        {
+          cwd: this.options.cwd,
+          mcpServers,
         },
-      },
-      30_000
-    )) as AcpInitializeResult;
-    this.initInfo = init;
+        45_000
+      )) as AcpNewSessionResult;
 
-    // 2. Create session with our Minecraft MCP server attached
-    const session = (await this.sendRequest(
-      'session/new',
-      {
-        cwd: this.options.cwd,
-        mcpServers,
-      },
-      45_000
-    )) as AcpNewSessionResult;
-
-    if (!session?.sessionId) {
-      throw new Error('ACP agent did not return a valid sessionId from session/new.');
+      if (!session?.sessionId) {
+        throw new Error('ACP agent did not return a valid sessionId from session/new.');
+      }
+      this.sessionId = session.sessionId;
+      this.log(
+        'info',
+        `ACP session ready: ${this.sessionId} (agent=${init.agentInfo?.name ?? 'unknown'}, mcpServers=${mcpServers.map((m) => m.name).join(',')})`
+      );
+      return { init, sessionId: this.sessionId };
+    } catch (err) {
+      // Do not leave a half-initialized agent process (or its timers/pipes) behind
+      // when initialize/session/new fails or times out.
+      await this.stop();
+      throw err;
     }
-    this.sessionId = session.sessionId;
-    this.log(
-      'info',
-      `ACP session ready: ${this.sessionId} (agent=${init.agentInfo?.name ?? 'unknown'}, mcpServers=${mcpServers.map((m) => m.name).join(',')})`
-    );
-    return { init, sessionId: this.sessionId };
   }
 
   async prompt(text: string): Promise<AcpTurnResult> {
@@ -201,21 +215,26 @@ export class AcpClient extends EventEmitter {
       const proc = this.proc;
       this.proc = null;
       this.sessionId = null;
-      if (proc.exitCode === null && !proc.killed) {
-        proc.kill('SIGTERM');
+      if (proc.exitCode === null && !proc.killed && proc.pid !== undefined) {
+        const signalled = proc.kill('SIGTERM');
+        if (!signalled) return;
         await new Promise<void>((resolve) => {
+          let settled = false;
+          const done = (): void => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(forceKill);
+            resolve();
+          };
           const forceKill = setTimeout(() => {
             try {
               proc.kill('SIGKILL');
             } catch {
               // ignore
             }
-            resolve();
+            done();
           }, 3000);
-          proc.once('exit', () => {
-            clearTimeout(forceKill);
-            resolve();
-          });
+          proc.once('exit', done);
         });
       }
     }
@@ -328,11 +347,10 @@ export class AcpClient extends EventEmitter {
 
   private evaluatePermission(params: AcpRequestPermissionParams): AcpRequestPermissionResult {
     const title = (params.toolCall?.title ?? '').toLowerCase();
-    const kind = (params.toolCall?.kind ?? '').toLowerCase();
+    // `kind: "mcp"` is generic and can belong to any connected MCP server.
+    // Only auto-approve tools whose own name identifies our Minecraft MCP server.
     const isMinecraftTool =
-      title.includes('mc_') ||
-      title.includes('minecraft') ||
-      kind === 'mcp';
+      title.includes('minecraft') || /\bmc_[a-z0-9_]+/.test(title);
 
     const shouldAllow = Boolean(this.options.allowUnsafeTools || isMinecraftTool);
     const options = Array.isArray(params.options) ? params.options : [];

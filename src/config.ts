@@ -160,7 +160,7 @@ function splitCsv(raw: string | undefined): string[] {
     .filter(Boolean);
 }
 
-function splitArgs(raw: string | undefined): string[] {
+export function splitArgs(raw: string | undefined): string[] {
   if (!raw || !raw.trim()) return ['--acp'];
   const matches = raw.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g);
   if (!matches) return ['--acp'];

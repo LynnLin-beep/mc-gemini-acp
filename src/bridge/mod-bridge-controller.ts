@@ -194,6 +194,20 @@ export class ModBridgeController extends EventEmitter implements IBotBackend {
       const wpName = String(args.name ?? '').trim();
       const wp = this.memory.getWaypoint(wpName);
       if (!wp) return { ok: false, message: `Waypoint "${wpName}" not found.` };
+      const normalizeDimension = (dimension: unknown): string =>
+        String(dimension ?? 'overworld')
+          .trim()
+          .toLowerCase()
+          .replace(/^minecraft:/, '');
+      const currentDimension = normalizeDimension(this.latestState.dimension);
+      const waypointDimension = normalizeDimension(wp.dimension);
+      if (currentDimension !== waypointDimension) {
+        return {
+          ok: false,
+          message: `Waypoint "${wpName}" is in dimension "${waypointDimension}", but the bot is currently in "${currentDimension}". Refusing to navigate to the same coordinates in the wrong dimension.`,
+          errorCode: 'DIMENSION_MISMATCH',
+        };
+      }
       return this.forwardToMod('mc_go_to', { x: wp.x, y: wp.y, z: wp.z, range: 2 });
     }
 
@@ -358,7 +372,21 @@ export class ModBridgeController extends EventEmitter implements IBotBackend {
   }
 
   private handleModMessage(peer: WsPeer, msg: ModToNodeMessage): void {
+    // Ignore frames that were already buffered on a peer that has since been
+    // replaced by a newer connection.
+    if (this.activePeer && this.activePeer !== peer) return;
     if (msg.type === 'hello') {
+      const peerVersion = Number(msg.protocolVersion ?? MOD_BRIDGE_PROTOCOL_VERSION);
+      if (peerVersion !== MOD_BRIDGE_PROTOCOL_VERSION) {
+        this.emitBotEvent(
+          'error',
+          'high',
+          `Unsupported Mod bridge protocol version ${peerVersion}; this Node bridge speaks v${MOD_BRIDGE_PROTOCOL_VERSION}.`,
+          { protocolVersion: peerVersion, expected: MOD_BRIDGE_PROTOCOL_VERSION }
+        );
+        peer.close(1002, 'Unsupported bridge protocol version');
+        return;
+      }
       this.modLoader = msg.modLoader || 'fabric';
       this.loadedMods = Array.isArray(msg.mods) ? msg.mods : [];
       this.customActions = Array.isArray(msg.customActions) ? msg.customActions : [];
@@ -390,6 +418,12 @@ export class ModBridgeController extends EventEmitter implements IBotBackend {
       this.emitBotEvent('spawn', 'normal', `Mod 整合包玩家 ${this.latestState.username} 已就绪。`, {
         modLoader: this.modLoader,
       });
+      return;
+    }
+
+    // PROTOCOL.md requires `hello` as the first frame. Ignore state/events until
+    // the handshake has established (and version-checked) the session.
+    if (!this.latestState.connected) {
       return;
     }
 
@@ -428,17 +462,21 @@ export class ModBridgeController extends EventEmitter implements IBotBackend {
     if (msg.type === 'event') {
       const payload = msg.payload ?? {};
       if (msg.eventType === 'chat' || msg.eventType === 'whisper') {
-        const sender = String(payload.sender ?? '');
+        const sender = String(payload.sender ?? '').trim();
         const text = String(payload.message ?? '');
-        if (sender && sender !== this.latestState.username) {
-          this.memory.recordChat({
-            timestamp: Date.now(),
-            sender,
-            message: text,
-            whisper: msg.eventType === 'whisper',
-          });
-          if (!this.isAuthorizedSpeaker(sender)) return;
+        const botName = String(this.latestState.username ?? '').trim();
+        // Never feed the bot's own echoed chat or sender-less frames back into the
+        // agent (which would create a self-reply loop / bypass owner filtering).
+        if (!sender || (botName && sender.toLowerCase() === botName.toLowerCase())) {
+          return;
         }
+        this.memory.recordChat({
+          timestamp: Date.now(),
+          sender,
+          message: text,
+          whisper: msg.eventType === 'whisper',
+        });
+        if (!this.isAuthorizedSpeaker(sender)) return;
       }
       this.emitBotEvent(
         msg.eventType,

@@ -30,7 +30,6 @@ const IGNORED_AUTOMATIC_EVENTS = new Set([
   'kicked',
   'auth_required',
   'auto_login',
-  'mod_bridge_connected',
   'mod_bridge_disconnected',
 ]);
 
@@ -62,6 +61,8 @@ export class AcpMinecraftBridge {
   };
 
   private eventQueue: BotEvent[] = [];
+  private pendingConnectEvents: BotEvent[] = [];
+  private initialSpawnWindowOpen = false;
   private debounceTimer: NodeJS.Timeout | null = null;
   private autonomousTimer: NodeJS.Timeout | null = null;
   private processingTurn = false;
@@ -126,7 +127,12 @@ export class AcpMinecraftBridge {
         `[MC] Connecting as "${this.options.config.mc.username}" to ${this.options.config.mc.host}:${this.options.config.mc.port} (${this.options.config.mc.auth}, profile=${this.options.config.mc.profile})...`
       );
       await this.controller.connect();
-      await this.waitForInitialSpawn(6000);
+      this.initialSpawnWindowOpen = true;
+      try {
+        await this.waitForInitialSpawn(6000);
+      } finally {
+        this.initialSpawnWindowOpen = false;
+      }
     }
 
     // 4. Spawn Gemini CLI via ACP and pass our Minecraft MCP server
@@ -139,6 +145,15 @@ export class AcpMinecraftBridge {
     const bootstrapPrompt = buildBootstrapPrompt(this.options.config, snapshot);
     this.logFn('[ACP] Sending bootstrap instructions to Gemini...');
     await this.runAcpTurn(bootstrapPrompt, false);
+
+    // If the bot/mod connected while the ACP handshake/bootstrap was still in
+    // flight, deliver those events now that the session can consume them.
+    if (this.pendingConnectEvents.length > 0) {
+      const pending = this.pendingConnectEvents.splice(0);
+      if (this.controller.isConnected() && !this.shuttingDown) {
+        for (const event of pending) this.enqueueEvent(event);
+      }
+    }
 
     // 6. Optional periodic autonomous tick
     const tickSec = this.options.config.acp.autonomousTickSec;
@@ -159,6 +174,8 @@ export class AcpMinecraftBridge {
 
   async stop(): Promise<void> {
     this.shuttingDown = true;
+    this.pendingConnectEvents = [];
+    this.initialSpawnWindowOpen = false;
     if (this.debounceTimer) {
       clearTimeout(this.debounceTimer);
       this.debounceTimer = null;
@@ -263,11 +280,33 @@ export class AcpMinecraftBridge {
         this.logFn(`[ACP] Agent process exited unexpectedly (code=${code}, signal=${signal}).`);
       }
     });
+
+    this.acp.on('error', (err: Error) => {
+      this.logFn(`[ACP][ERROR] Agent process error: ${err.message}`);
+    });
   }
 
   private onBotEvent(event: BotEvent): void {
     this.logFn(`[MC Event][${event.type}] ${event.summary}`);
-    if (IGNORED_AUTOMATIC_EVENTS.has(event.type) || event.type === 'spawn') {
+    if (event.type === 'mod_bridge_connected') {
+      // The companion mod normally connects after `npm start`. If the ACP session
+      // is not ready yet, remember this so bootstrap can deliver it afterwards.
+      if (this.shuttingDown) return;
+      if (this.acp.currentSessionId) this.enqueueEvent(event);
+      else this.pendingConnectEvents.push(event);
+      return;
+    }
+    if (event.type === 'spawn') {
+      // Initial Mineflayer spawn is included in the bootstrap snapshot. A later
+      // spawn means the bot reconnected (or connected after the spawn timeout),
+      // so tell the already-running ACP session instead of silently ignoring it.
+      if (this.options.config.backend !== 'mineflayer' || this.initialSpawnWindowOpen) return;
+      if (this.shuttingDown) return;
+      if (this.acp.currentSessionId) this.enqueueEvent(event);
+      else this.pendingConnectEvents.push(event);
+      return;
+    }
+    if (IGNORED_AUTOMATIC_EVENTS.has(event.type)) {
       return;
     }
 

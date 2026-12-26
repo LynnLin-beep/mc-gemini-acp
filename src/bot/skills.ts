@@ -46,6 +46,7 @@ const FUEL_PREFERENCE = [
   'coal_block',
   'blaze_rod',
   'lava_bucket',
+  'dried_kelp_block',
   'oak_planks',
   'spruce_planks',
   'birch_planks',
@@ -58,6 +59,30 @@ const FUEL_PREFERENCE = [
   'stick',
   'bamboo',
 ];
+
+function fuelSmeltCapacity(itemName: string): number {
+  if (itemName === 'coal' || itemName === 'charcoal') return 8;
+  if (itemName === 'coal_block') return 80;
+  if (itemName === 'blaze_rod') return 12;
+  if (itemName === 'lava_bucket') return 100;
+  if (itemName === 'dried_kelp_block') return 20;
+  if (itemName === 'scaffolding') return 2;
+  if (itemName === 'bamboo' || itemName === 'stick' || itemName.endsWith('_sapling')) {
+    return 0.5;
+  }
+  if (
+    itemName.endsWith('_planks') ||
+    itemName.endsWith('_log') ||
+    itemName.endsWith('_wood') ||
+    itemName.endsWith('_stem') ||
+    itemName.endsWith('_hyphae') ||
+    itemName === 'bamboo_block'
+  ) {
+    return 1.5;
+  }
+  // Conservative default for less common furnace fuels.
+  return 1;
+}
 
 const WEAPON_RANK = [
   'netherite_sword',
@@ -201,35 +226,56 @@ export class BotSkills {
       throw new Error('Pathfinder plugin is not loaded on this bot instance.');
     }
 
-    const onAbort = () => {
-      try {
-        pf.stop();
-      } catch {
-        // ignore stop errors
-      }
-    };
-    signal?.addEventListener('abort', onAbort, { once: true });
+    pf.setMovements(this.createMovements(bot, { canDig: options.canDig ?? true }));
+    const timeoutMs = options.timeoutMs ?? 45_000;
 
-    try {
-      pf.setMovements(this.createMovements(bot, { canDig: options.canDig ?? true }));
-      const timeoutMs = options.timeoutMs ?? 45_000;
-      await Promise.race([
-        pf.goto(goal),
-        new Promise<never>((_, reject) => {
-          const t = setTimeout(() => {
-            try {
-              pf.stop();
-            } catch {
-              // ignore
-            }
-            reject(new Error(`Pathfinding timed out after ${timeoutMs}ms`));
-          }, timeoutMs);
-          signal?.addEventListener('abort', () => clearTimeout(t), { once: true });
-        }),
-      ]);
-    } finally {
-      signal?.removeEventListener('abort', onAbort);
-    }
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      let timer: NodeJS.Timeout | null = null;
+
+      const cleanup = (): void => {
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        signal?.removeEventListener('abort', onAbort);
+      };
+      const finish = (err?: unknown): void => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (err) reject(err);
+        else resolve();
+      };
+      const onAbort = (): void => {
+        try {
+          pf.stop();
+        } catch {
+          // ignore stop errors
+        }
+        finish(signal?.reason ?? new Error('Pathfinding aborted'));
+      };
+
+      signal?.addEventListener('abort', onAbort, { once: true });
+      if (signal?.aborted) {
+        onAbort();
+        return;
+      }
+
+      timer = setTimeout(() => {
+        try {
+          pf.stop();
+        } catch {
+          // ignore stop errors
+        }
+        finish(new Error(`Pathfinding timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
+
+      pf.goto(goal).then(
+        () => finish(),
+        (err) => finish(err)
+      );
+    });
   }
 
   // ==================== COMMUNICATION ====================
@@ -1254,7 +1300,10 @@ export class BotSkills {
       const furnace = await bot.openFurnace(furnaceBlock);
       try {
         const toSmelt = Math.min(count, inputItem.count);
-        const fuelCount = Math.min(fuelItem.count, Math.max(1, Math.ceil(toSmelt / 4)));
+        const fuelCount = Math.min(
+          fuelItem.count,
+          Math.max(1, Math.ceil(toSmelt / fuelSmeltCapacity(fuelItem.name)))
+        );
         await furnace.putFuel(fuelItem.type, null, fuelCount);
         await furnace.putInput(inputItem.type, null, toSmelt);
 
@@ -1293,6 +1342,35 @@ export class BotSkills {
     return bot.findBlock({
       matching: (b) => b.name === 'chest' || b.name === 'trapped_chest' || b.name === 'barrel',
       maxDistance: 24,
+    });
+  }
+
+  private async syncRegisteredChestAfterTransfer(
+    bot: Bot,
+    block: NonNullable<ReturnType<Bot['blockAt']>>,
+    itemName: string,
+    delta: number
+  ): Promise<void> {
+    const dimension = String(bot.game?.dimension ?? 'overworld');
+    const chest = this.ctx.memory
+      .listSharedChests(dimension)
+      .find(
+        (c) =>
+          c.x === Math.floor(block.position.x) &&
+          c.y === Math.floor(block.position.y) &&
+          c.z === Math.floor(block.position.z)
+      );
+    if (!chest) return;
+    const items = { ...chest.items };
+    const next = (items[itemName] ?? 0) + delta;
+    if (next > 0) items[itemName] = next;
+    else delete items[itemName];
+    await this.ctx.memory.upsertSharedChest({
+      x: chest.x,
+      y: chest.y,
+      z: chest.z,
+      dimension: chest.dimension,
+      items,
     });
   }
 
@@ -1340,12 +1418,14 @@ export class BotSkills {
         if (!item) return { ok: false, message: `No "${targetName}" in inventory to deposit.` };
         const qty = count ? Math.min(count, item.count) : item.count;
         await container.deposit(item.type, null, qty);
+        await this.syncRegisteredChestAfterTransfer(bot, block, targetName, qty);
         return { ok: true, message: `Deposited ${qty}x ${targetName} into chest.` };
       } else {
         const item = container.containerItems().find((i) => i.name === targetName);
         if (!item) return { ok: false, message: `No "${targetName}" found in chest.` };
         const qty = count ? Math.min(count, item.count) : item.count;
         await container.withdraw(item.type, null, qty);
+        await this.syncRegisteredChestAfterTransfer(bot, block, targetName, -qty);
         return { ok: true, message: `Withdrew ${qty}x ${targetName} from chest.` };
       }
     } finally {
@@ -1805,6 +1885,21 @@ export class BotSkills {
     if (!wp) {
       return { ok: false, message: `Waypoint "${name}" not found.` };
     }
+    const bot = this.requireBot();
+    const normalizeDimension = (dimension: unknown): string =>
+      String(dimension ?? 'overworld')
+        .trim()
+        .toLowerCase()
+        .replace(/^minecraft:/, '');
+    const currentDimension = normalizeDimension(bot.game?.dimension);
+    const waypointDimension = normalizeDimension(wp.dimension);
+    if (currentDimension !== waypointDimension) {
+      return {
+        ok: false,
+        message: `Waypoint "${name}" is in dimension "${waypointDimension}", but the bot is currently in "${currentDimension}". Refusing to navigate to the same coordinates in the wrong dimension.`,
+        errorCode: 'DIMENSION_MISMATCH',
+      };
+    }
     return this.goToPosition(wp.x, wp.y, wp.z, 2);
   }
 
@@ -1928,7 +2023,35 @@ export class BotSkills {
 
     const isProtectedPersonalItem = (name: string): boolean => {
       if (foods[name]) return true;
-      if (name === 'torch' || name === 'shield' || name === 'water_bucket' || name === 'crafting_table' || name === 'fishing_rod' || name === 'bow' || name === 'arrow') {
+      if (
+        name === 'torch' ||
+        name === 'shield' ||
+        name === 'crafting_table' ||
+        name === 'fishing_rod' ||
+        name === 'bow' ||
+        name === 'crossbow' ||
+        name === 'trident' ||
+        name === 'mace' ||
+        name === 'elytra' ||
+        name === 'totem_of_undying' ||
+        name === 'shears' ||
+        name === 'flint_and_steel' ||
+        name === 'arrow' ||
+        name === 'spectral_arrow' ||
+        name === 'tipped_arrow' ||
+        name === 'firework_rocket' ||
+        name === 'saddle' ||
+        name === 'name_tag' ||
+        name === 'lead' ||
+        name === 'spyglass' ||
+        name === 'compass' ||
+        name === 'recovery_compass' ||
+        name === 'clock' ||
+        name === 'map' ||
+        name === 'filled_map' ||
+        name.endsWith('_bucket') ||
+        name.endsWith('_horse_armor')
+      ) {
         return true;
       }
       return (
@@ -1936,6 +2059,7 @@ export class BotSkills {
         name.endsWith('_pickaxe') ||
         name.endsWith('_axe') ||
         name.endsWith('_shovel') ||
+        name.endsWith('_hoe') ||
         name.endsWith('_helmet') ||
         name.endsWith('_chestplate') ||
         name.endsWith('_leggings') ||
@@ -1982,14 +2106,7 @@ export class BotSkills {
           const res = await this.chestTransfer('deposit', item.name, item.count, targetChest);
           if (res.ok) {
             stored.push(`${item.name}x${item.count}->[${targetChest.category}]`);
-            targetChest.items[item.name] = (targetChest.items[item.name] ?? 0) + item.count;
-            await this.ctx.memory.upsertSharedChest({
-              x: targetChest.x,
-              y: targetChest.y,
-              z: targetChest.z,
-              dimension,
-              items: targetChest.items,
-            });
+            // chestTransfer() updates the registered chest registry itself.
           }
         }
 

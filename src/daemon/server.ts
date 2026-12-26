@@ -155,9 +155,9 @@ export class BotDaemonServer {
 
   private isAuthorized(req: IncomingMessage, url: URL): boolean {
     const authHeader = req.headers.authorization;
-    if (authHeader?.startsWith('Bearer ')) {
-      const provided = authHeader.slice('Bearer '.length).trim();
-      return safeTokenEquals(provided, this.options.token);
+    const bearer = authHeader?.match(/^Bearer\s+(.+)$/i);
+    if (bearer) {
+      return safeTokenEquals(bearer[1].trim(), this.options.token);
     }
     const queryToken = url.searchParams.get('token');
     if (queryToken) {
@@ -167,7 +167,7 @@ export class BotDaemonServer {
   }
 
   private async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const url = new URL(req.url ?? '/', `http://${req.headers.host ?? '127.0.0.1'}`);
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
     const method = (req.method ?? 'GET').toUpperCase();
     const pathname = url.pathname;
 

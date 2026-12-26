@@ -175,6 +175,12 @@ export const CONTROL_PANEL_HTML = `<!doctype html>
       while (box.children.length > 60) box.lastChild.remove();
     }
 
+    function escapeHtml(value) {
+      return String(value).replace(/[&<>"']/g, function (ch) {
+        return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
+      });
+    }
+
     function drawRadar(state) {
       const c = document.getElementById('radar');
       const ctx = c.getContext('2d');
@@ -222,20 +228,20 @@ export const CONTROL_PANEL_HTML = `<!doctype html>
 
       const planBox = document.getElementById('planBox');
       if (s.activePlan && s.activePlan.steps.length) {
-        planBox.innerHTML = '<div style="font-weight:600;margin-bottom:4px">' + s.activePlan.goal + '</div>' +
-          s.activePlan.steps.map((st, i) => '<div class="step-' + st.status + '">' + (i + 1) + '. [' + st.status + '] ' + st.text + '</div>').join('');
+        planBox.innerHTML = '<div style="font-weight:600;margin-bottom:4px">' + escapeHtml(s.activePlan.goal) + '</div>' +
+          s.activePlan.steps.map((st, i) => '<div class="step-' + escapeHtml(st.status) + '">' + (i + 1) + '. [' + escapeHtml(st.status) + '] ' + escapeHtml(st.text) + '</div>').join('');
       } else {
         planBox.innerHTML = '<span style="color:var(--muted)">暂无进行中的多步计划</span>';
       }
 
       const invBox = document.getElementById('invBox');
       invBox.innerHTML = (s.inventory || []).length
-        ? s.inventory.map(it => '<span class="pill">' + it.name + ' ×' + it.count + '</span>').join('')
+        ? s.inventory.map(it => '<span class="pill">' + escapeHtml(it.name) + ' ×' + escapeHtml(it.count) + '</span>').join('')
         : '<span style="color:var(--muted);font-size:12px">背包为空</span>';
 
       const chestBox = document.getElementById('chestBox');
       chestBox.innerHTML = (s.sharedChests || []).length
-        ? s.sharedChests.map(c => '<div class="pill">[' + c.category + '] (' + c.x + ',' + c.y + ',' + c.z + ') · ' + Object.keys(c.items || {}).length + ' 种物品</div>').join('')
+        ? s.sharedChests.map(c => '<div class="pill">[' + escapeHtml(c.category) + '] (' + escapeHtml(c.x) + ',' + escapeHtml(c.y) + ',' + escapeHtml(c.z) + ') · ' + Object.keys(c.items || {}).length + ' 种物品</div>').join('')
         : '<span style="color:var(--muted);font-size:12px">暂未登记共享箱</span>';
 
       drawRadar(s);
