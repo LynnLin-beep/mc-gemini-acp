@@ -412,6 +412,32 @@ describe('WebUI Management Upgrades (Probe, Modpack Bridge, Dynamic Connection &
       expect(zipRes.headers.get('content-type')).toBe('application/zip');
       const zipBytes = Buffer.from(await zipRes.arrayBuffer());
       expect(zipBytes.readUInt32LE(0)).toBe(0x04034b50);
+
+      // 5. Web Gemini MCP compatibility: /.well-known/* returns 404 (not 401) and /mcp/<token> works without extra headers
+      const wellKnown = await fetch(`${url}/.well-known/oauth-protected-resource`);
+      expect(wellKnown.status).toBe(404);
+      const badPathToken = await fetch(`${url}/mcp/wrong-token`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      expect(badPathToken.status).toBe(401);
+      const okPathToken = await fetch(`${url}/mcp/${config.daemon.token}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'initialize',
+          params: {
+            protocolVersion: '2025-03-26',
+            capabilities: {},
+            clientInfo: { name: 'gemini-web-test', version: '1.0.0' },
+          },
+        }),
+      });
+      expect(okPathToken.status).toBe(200);
+      expect(okPathToken.headers.get('mcp-session-id')).toBeTruthy();
     } finally {
       await daemon.stop();
       await manager.disconnect();

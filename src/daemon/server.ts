@@ -257,11 +257,20 @@ export class BotDaemonServer {
     const method = (req.method ?? 'GET').toUpperCase();
     const pathname = url.pathname;
 
-    // Handle CORS preflight cleanly for remote/web MCP clients hitting /mcp
-    if (method === 'OPTIONS' && pathname === '/mcp') {
+    // Handle CORS preflight cleanly for remote/web MCP clients hitting /mcp or /mcp/<token>
+    const isMcpPath = pathname === '/mcp' || pathname.startsWith('/mcp/');
+    if (method === 'OPTIONS' && isMcpPath) {
       applyMcpCorsHeaders(res, this.options.corsOrigin ?? '*');
       res.writeHead(204);
       res.end();
+      return;
+    }
+
+    // MCP OAuth discovery probes should cleanly return 404 (not 401) when OAuth is not used,
+    // so Web MCP clients (e.g. Gemini Web) proceed directly with URL/Bearer token auth.
+    if (method === 'GET' && pathname.startsWith('/.well-known/')) {
+      applyMcpCorsHeaders(res, this.options.corsOrigin ?? '*');
+      sendJson(res, 404, { ok: false, message: 'No OAuth metadata configured on this MCP server' });
       return;
     }
 
@@ -275,16 +284,31 @@ export class BotDaemonServer {
       return;
     }
 
-    if (!this.isAuthorized(req, url)) {
-      if (pathname === '/mcp') {
+    // Support path-embedded secret `/mcp/<token>` for Web MCP clients that strip query params
+    // or do not allow custom Authorization headers (e.g. Gemini Web custom MCP connectors).
+    let pathTokenAuthorized = false;
+    if (pathname.startsWith('/mcp/')) {
+      let rawSeg = pathname.slice('/mcp/'.length);
+      try {
+        rawSeg = decodeURIComponent(rawSeg);
+      } catch {
+        // leave as-is; safeTokenEquals will reject
+      }
+      if (rawSeg.length > 0 && !rawSeg.includes('/') && safeTokenEquals(rawSeg, this.options.token)) {
+        pathTokenAuthorized = true;
+      }
+    }
+
+    if (!pathTokenAuthorized && !this.isAuthorized(req, url)) {
+      if (isMcpPath) {
         applyMcpCorsHeaders(res, this.options.corsOrigin ?? '*');
       }
       sendJson(res, 401, { ok: false, message: 'Unauthorized daemon request', errorCode: 'UNAUTHORIZED' });
       return;
     }
 
-    // Standard Streamable HTTP Remote/Web MCP endpoint (POST/GET/DELETE /mcp)
-    if (pathname === '/mcp') {
+    // Standard Streamable HTTP Remote/Web MCP endpoint (POST/GET/DELETE /mcp or /mcp/<token>)
+    if (isMcpPath) {
       await this.mcpManager.handleRequest(req, res);
       return;
     }
