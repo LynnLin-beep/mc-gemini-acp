@@ -121,22 +121,27 @@ export const CONTROL_PANEL_HTML = `<!doctype html>
     .brand-title { font-size: 16px; font-weight: 700; letter-spacing: -0.02em; white-space: nowrap; }
     .status-strip { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 
-    /* Apple Segmented Control / M3 Navigation Pills */
-    nav.segmented {
+    /* Apple Segmented Control / M3 Navigation Pills (unified globally across nav & cards) */
+    .segmented {
       display: inline-flex; align-items: center; gap: 4px;
       padding: 4px; border-radius: var(--radius-pill);
       background: var(--surface-tonal); border: 1px solid var(--hairline);
-      overflow-x: auto; max-width: 100%;
+      overflow-x: auto; max-width: 100%; scrollbar-width: none;
     }
-    nav.segmented button {
+    .segmented::-webkit-scrollbar { display: none; }
+    .segmented.block { display: flex; width: 100%; }
+    .segmented.block button { flex: 1; justify-content: center; }
+    .segmented button {
+      font-family: inherit;
       border: 0; background: transparent; color: var(--text-secondary);
       padding: 7px 14px; border-radius: var(--radius-pill);
       font-size: 13px; font-weight: 600; cursor: pointer; white-space: nowrap;
       display: inline-flex; align-items: center; gap: 6px;
       transition: background .18s var(--ease), color .18s var(--ease), box-shadow .18s var(--ease), transform .12s var(--ease);
     }
-    nav.segmented button:hover { color: var(--text); }
-    nav.segmented button.active {
+    .segmented button:hover { color: var(--text); }
+    .segmented button:active { transform: scale(0.98); }
+    .segmented button.active {
       background: var(--surface); color: var(--text);
       box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08), 0 0 0 1px var(--hairline);
     }
@@ -231,7 +236,7 @@ export const CONTROL_PANEL_HTML = `<!doctype html>
     .hero-title { font-size: 16px; font-weight: 700; letter-spacing: -0.015em; color: var(--text); }
     .hero-sub { font-size: 12.5px; color: var(--text-secondary); margin-top: 4px; }
 
-    /* Apple Grouped Inset List */
+    /* Apple Grouped Inset List & Feature Rows */
     .inset-group {
       background: var(--surface-tonal); border-radius: var(--radius-lg);
       padding: 4px 14px; border: 1px solid var(--hairline);
@@ -243,6 +248,13 @@ export const CONTROL_PANEL_HTML = `<!doctype html>
     .kv:last-child { border-bottom: 0; }
     .kv span:first-child { color: var(--text-secondary); flex-shrink: 0; }
     .kv span:last-child { font-weight: 600; text-align: right; word-break: break-word; }
+    .info-row {
+      padding: 10px 0; border-bottom: 1px solid var(--hairline);
+      display: flex; flex-direction: column; gap: 2px;
+    }
+    .info-row:last-child { border-bottom: 0; }
+    .info-row .info-t { font-size: 13px; font-weight: 700; color: var(--text); }
+    .info-row .info-d { font-size: 12px; color: var(--text-secondary); line-height: 1.5; }
 
     /* Vitals Progress Bars */
     .vitals { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; }
@@ -280,13 +292,23 @@ export const CONTROL_PANEL_HTML = `<!doctype html>
       width: 100%; font-family: inherit; font-size: 13.5px;
       background: var(--surface-tonal); color: var(--text);
       border: 1px solid var(--hairline); border-radius: var(--radius-md);
-      padding: 9px 12px; outline: none;
+      padding: 9px 12px; outline: none; min-height: 40px;
       transition: border-color .16s var(--ease), box-shadow .16s var(--ease), background .16s var(--ease);
     }
+    select {
+      appearance: none; -webkit-appearance: none; cursor: pointer;
+      padding-right: 34px;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%2386868b' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+      background-repeat: no-repeat;
+      background-position: right 11px center;
+    }
     input:focus, select:focus, textarea:focus {
-      background: var(--surface); border-color: var(--primary);
+      background-color: var(--surface); border-color: var(--primary);
       box-shadow: 0 0 0 3px var(--primary-tonal);
     }
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: var(--hairline-strong); border-radius: 999px; }
     textarea { resize: vertical; min-height: 104px; line-height: 1.5; }
     .composer { display: flex; gap: 8px; align-items: center; margin-top: 12px; }
     .composer input { border-radius: var(--radius-pill); padding-left: 14px; }
@@ -792,10 +814,10 @@ export const CONTROL_PANEL_HTML = `<!doctype html>
           <div id="bridgeEnvChips" class="chip-group" style="margin-bottom:12px">
             <span class="chip">正在检测编译环境...</span>
           </div>
-          <div style="margin-bottom:12px">
+          <div style="margin-bottom:14px">
             <div class="section-label" style="margin-top:0">输出产物格式</div>
-            <div class="segmented" style="display:inline-flex" role="radiogroup" aria-label="输出格式">
-              <button type="button" id="fmtJarBtn" class="active" onclick="setBridgeFormat('jar')">直接编译 .jar（内置配置即放即用）</button>
+            <div class="segmented block" role="radiogroup" aria-label="输出格式">
+              <button type="button" id="fmtJarBtn" class="active" onclick="setBridgeFormat('jar')">直接编译 .jar（推荐）</button>
               <button type="button" id="fmtZipBtn" onclick="setBridgeFormat('zip')">源码构建包 .zip</button>
             </div>
           </div>
@@ -836,9 +858,18 @@ export const CONTROL_PANEL_HTML = `<!doctype html>
             <pre id="bridgeLog" class="build-log"></pre>
           </div>
           <div class="inset-group" style="margin-top:14px">
-            <div class="kv"><span>直接输出 .jar</span><span>内置定制配置，直接丢进服务端 <code>mods/</code> 即可启动</span></div>
-            <div class="kv"><span>智能缓存加速</span><span>同版本二次生成秒级完成，仅重新注入你的地址与密钥</span></div>
-            <div class="kv"><span>源码构建包 .zip</span><span>含 <code>config/mc-gemini-bridge.json</code> 与一键脚本</span></div>
+            <div class="info-row">
+              <span class="info-t">直接输出 .jar（零配置即放即用）</span>
+              <span class="info-d">已将上方 <code>wsUrl</code>、<code>token</code> 与角色名写入 JAR 内置配置，丢进服务端 <code>mods/</code> 目录重启即可自动连接。</span>
+            </div>
+            <div class="info-row">
+              <span class="info-t">智能编译缓存加速</span>
+              <span class="info-d">首次编译会自动下载对应 MC/ModLoader 依赖并缓存基础 JAR，后续同版本改配置重新生成只需不到 1 秒。</span>
+            </div>
+            <div class="info-row">
+              <span class="info-t">源码构建包 .zip</span>
+              <span class="info-d">内含预填 <code>config/mc-gemini-bridge.json</code>、多版本源码与一键脚本，适合无 Java 环境时在本地电脑编译。</span>
+            </div>
           </div>
         </section>
       </div>
@@ -1212,7 +1243,10 @@ export const CONTROL_PANEL_HTML = `<!doctype html>
         document.getElementById('connOwners').value = (conn.owners || []).join(', ');
         document.getElementById('probeHost').value = conn.host || 'host.docker.internal';
         document.getElementById('probePort').value = conn.port || 25565;
-        document.getElementById('bridgeWsUrl').value = 'ws://' + location.hostname + ':38476/ws';
+        const isLanOrLocal = /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(location.hostname);
+        document.getElementById('bridgeWsUrl').value = isLanOrLocal
+          ? 'ws://' + location.hostname + ':38476/ws'
+          : 'ws://127.0.0.1:38476/ws';
         document.getElementById('bridgeBotUser').value = conn.username || 'GeminiPlayer';
       }
 
