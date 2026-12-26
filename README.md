@@ -1,112 +1,256 @@
 # mc-gemini-acp
 
-一个基于 **ACP (Agent Client Protocol)** + **MCP (Model Context Protocol)** + **Mineflayer / ModBridge 双后端** 构建的 Minecraft 全功能 AI 玩家桥接器。让 **Gemini CLI (`gemini --acp`)**（以及任意支持 ACP 或 MCP 的智能体）能够连入你的 **原版服、插件服或重度 Mod 整合包服**，像真人队友一样聊天、生存、挖矿、建家、打怪、玩模组机器与探索，并原生支持 **无头 Linux**、**微软正版登录缓存** 和 **AuthMe/LoginSecurity 自动登录**。
+一个基于 **ACP (Agent Client Protocol)** + **MCP (Model Context Protocol)** + **Mineflayer / ModBridge 双后端** 构建的 Minecraft 全功能 AI 玩家桥接器。让 **网页版 Gemini（支持 Gems 与自定义 MCP 服务器）**、**Gemini CLI / Antigravity CLI** 或任意兼容 MCP/ACP 的 AI 客户端接入你的 **原版服、插件服、GeyserMC 基岩互通服或重度 Mod 整合包服**，像真人队友一样聊天、生存、挖矿、建家、打怪、玩模组机器与探索。
+
+内置 **Material Design 3 × Apple HIG 风格 Web 控制面板**（浅/深双主题自适应、实时聊天、实体雷达、服务器一键探测、整合包上传生成伴生 Bridge、动态切服与人格预设管理），原生支持 **Docker 一键部署**、**无头 Linux**、**微软正版登录缓存** 和 **AuthMe/LoginSecurity 自动登录**。
+
+---
+
+## 目录
+
+- [整体架构](#整体架构双后端解耦)
+- [使用方式怎么选](#使用方式怎么选)
+- [一、安装与部署（Docker / 本地 Node）](#一安装与部署)
+- [二、接入网页版 Gemini（复用你的 Gems 人格）](#二接入网页版-gemini复用你的-gems-人格)
+- [三、Web 控制面板使用说明（M3 × Apple HIG）](#三web-控制面板使用说明)
+- [四、重度 Mod 整合包服接入教程（ModBridge）](#四重度-mod-整合包服接入教程)
+- [五、微软正版缓存、自动登录与 BE 基岩版兼容](#五微软正版缓存自动登录与-be-基岩版兼容)
+- [六、单窗口会话复用与跨端记忆互通](#六单窗口会话复用与跨端记忆互通)
+- [七、CLI 命令与 56 个内置工具一览](#七cli-命令与-56-个内置工具一览)
+- [八、常见问题排查 (FAQ)](#八常见问题排查-faq)
 
 ---
 
 ## 整体架构（双后端解耦）
 
 ```text
-  [原版/插件/纯服务端Mod服]             [重度 Mod 整合包服 (Fabric / NeoForge)]
-   Minecraft Java Server               Modded Server / Client + Companion Mod
-            ▲                                          ▲
-            │ Mineflayer (含微软缓存/自动登录)          │ RFC 6455 WebSocket (Bearer Auth)
-            ▼                                          ▼
-     BotController                           ModBridgeController
-            └──────────────────┬───────────────────────┘
-                               ▼ (统一 IBotBackend 接口)
-┌────────────────────────────────────────────────────────────────────┐
-│  BotDaemonServer (127.0.0.1:38475, HTTP + SSE, Bearer Token)       │
-└──────────────────┬───────────────────────────────────┬─────────────┘
-                   │ MCP stdio (56 tools + resource)   │ Live Events
-┌──────────────────▼───────────┐       ┌───────────────▼─────────────┐
-│  Minecraft MCP Server        │       │  AcpMinecraftBridge         │
-└──────────────────▲───────────┘       └───────────────┬─────────────┘
-                   │ session/new mcpServers            │ ACP JSON-RPC 2.0 (stdio)
-                   └─────────────────┬─────────────────┘
-                                     ▼
-                         Gemini CLI (`gemini --acp`)
+  [原版/插件/Geyser BE互通服]           [重度 Mod 整合包服 (Fabric / Forge / NeoForge)]
+    Minecraft Java Server               Modded Server + 服务端伴生桥接 Mod
+             ▲                                          ▲
+             │ Mineflayer (微软缓存 / 自动登录)          │ RFC 6455 WebSocket (/ws, Bearer Auth)
+             ▼                                          ▼
+      BotController                           ModBridgeController
+             └──────────────────┬───────────────────────┘
+                                ▼ (ManagedBotBackend 支持运行时热切服)
+┌─────────────────────────────────────────────────────────────────────────┐
+│  BotDaemonServer (:38475)                                               │
+│  ├─ M3 × Apple HIG Web 控制面板 (GET /)                                 │
+│  ├─ Streamable HTTP MCP (/mcp & /mcp/<token>, Stateful + SSE)           │
+│  └─ 管理 API（服务器探测 / 整合包解析 / Bridge打包 / 动态连接 / 人格预设） │
+└───────────────┬─────────────────────────────────────────┬───────────────┘
+                │                                         │
+    [网页版 Gemini / Open WebUI / 远程 MCP]    [ACP 代理 (gemini --acp / agy acp)]
+    通过公网 HTTPS 接入 /mcp/<token>           通过 stdio MCP + ACP 实时事件联动
 ```
 
 ---
 
-## 快速开始
+## 使用方式怎么选
 
-### 1. 安装与编译
+| 使用场景 | 推荐运行模式 | 特点 |
+| :--- | :--- | :--- |
+| **用网页版 Gemini（Pro + 自己的 Gems）指挥陪玩** | `mc-gemini-daemon` + 公网 HTTPS（如 Cloudflare Tunnel） | 零额外 API 费用，直接在网页版 Gemini 关联 `/mcp/<token>`，开箱最稳 |
+| **服务器自动响应公屏聊天（全自动 ACP 陪玩）** | `mc-gemini-acp` (`play`) | 容器内常驻 ACP 代理（`GEMINI_API_KEY` / GCP / `agy acp`）自动听聊做事 |
+| **本地 CLI / IDE 挂接（Cursor / Antigravity / Gemini CLI）** | `mc-gemini-acp mcp --daemon` 或 `--embedded` | stdio / HTTP MCP 无缝接入，配合 `minecraft://memory` 共享持久化记忆 |
+
+---
+
+## 一、安装与部署
+
+### 方式 A：Docker 懒人一键安装（推荐）
+
+在任意已安装 Docker 的 Linux / macOS 服务器运行：
+
+```bash
+curl -fL --connect-timeout 15 https://raw.githubusercontent.com/LynnLin-beep/mc-gemini-acp/main/scripts/install-docker.sh -o install-docker.sh && bash install-docker.sh
+```
+
+> 若访问 `raw.githubusercontent.com` 较慢，可先克隆后直接运行本地脚本（会自动复用当前目录）：
+> ```bash
+> git clone git@github.com:LynnLin-beep/mc-gemini-acp.git && cd mc-gemini-acp && bash scripts/install-docker.sh
+> ```
+
+### 方式 B：手动 Docker Compose 部署
+
+1. **准备配置与持久化目录**：
+   ```bash
+   cp .env.example .env
+   mkdir -p data data/.mc-auth-cache gemini-config
+   # 强烈建议在 .env 中设置固定强密钥 DAEMON_TOKEN=...
+   # 若 MC 服运行在宿主机上，MC_HOST 可直接填写 host.docker.internal
+   ```
+2. **启动纯 Daemon + Web 面板 + 网页/远程 `/mcp` 模式（最稳、最轻量）**：
+   ```bash
+   docker compose --profile daemon up -d --build mc-gemini-daemon
+   ```
+3. **或启动完整 ACP 自动联机模式**：
+   ```bash
+   # 在 .env 中配置 GEMINI_API_KEY（或配置 GOOGLE_CLOUD_PROJECT / agy acp）
+   docker compose up -d --build mc-gemini-acp
+   ```
+4. **权限与代理小贴士**：
+   - 容器以非 root `node`（`uid=1000`）运行；如宿主机提示 `./data` 不可写，执行 `chown -R 1000:1000 data gemini-config`。
+   - 若服务器访问外网需走局域网代理，在 `.env` 添加：
+     ```env
+     HTTP_PROXY=http://你的代理IP:端口
+     HTTPS_PROXY=http://你的代理IP:端口
+     NO_PROXY=127.0.0.1,localhost,host.docker.internal,192.168.0.0/16
+     ```
+
+### 方式 C：本地 Node.js 直接运行（Node >= 20）
 
 ```bash
 npm install
 npm run build
 cp .env.example .env
+
+# 完整 ACP 联机模式
+npm start
+
+# 或纯 Daemon + Web 面板 + Streamable HTTP /mcp 模式
+npm run daemon
 ```
-
-### 2. 微软正版账号 & 登录缓存（无头 Linux 友好）
-
-在 `.env` 中配置：
-
-```env
-MC_AUTH=microsoft
-MC_USERNAME=你的微软邮箱或标识名
-MC_PROFILES_FOLDER=./.mc-auth-cache
-```
-
-- 首次在无头 Linux 启动时，终端会打印微软设备码验证链接和 8 位验证码，用手机或任意浏览器打开完成授权即可。
-- Token 会自动缓存到 `MC_PROFILES_FOLDER`（Docker 部署时挂载该目录即可持久化免登录）。
-
-### 3. 服务端登录插件自动登录（AuthMe / LoginSecurity / nLogin）
-
-```env
-MC_AUTO_LOGIN_PASSWORD=你的游戏登录密码
-MC_AUTO_LOGIN_COMMAND=/login {password}
-MC_AUTO_REGISTER=false
-MC_AUTO_REGISTER_COMMAND=/register {password} {password}
-MC_AUTO_LOGIN_DELAY_MS=1500
-```
-
-- 进服后自动监听服务端系统提示（支持中英文常见 `/login` / `/register` 提示），并附带兜底延迟发送与去重冷却。
-- 密码全程自动脱敏为 `***`，**绝不会**写入日志或发给 Gemini 模型。
-
-### 4. 重度 Mod 整合包服桥接模式 (`MC_BACKEND=mod_bridge`)
-
-1. 在 `.env` 中切换后端并设置固定共享密钥：
-   ```env
-   MC_BACKEND=mod_bridge
-   MOD_BRIDGE_HOST=127.0.0.1
-   MOD_BRIDGE_PORT=38476
-   MOD_BRIDGE_TOKEN=your-strong-shared-secret
-   ```
-2. 启动 Node ACP 桥接端：
-   ```bash
-   npm start
-   # 或命令行直接启动：
-   node dist/cli.js play --backend mod_bridge --mod-bridge-port 38476 --mod-bridge-token your-strong-shared-secret
-   ```
-3. 按你的整合包版本一键编译伴生桥接 Mod（采用 `common/` 纯 Java 17 零依赖 WebSocket 核心 + 多版本参数矩阵，支持 **1.19.2 / 1.20.1 / 1.20.4 / 1.21.1 / 1.21.4** 的 **Fabric / Forge / NeoForge**）：
-   ```bash
-   # 查看完整多版本支持矩阵
-   node dist/cli.js versions
-
-   # 按需构建任意版本（示例：Forge 1.20.1 / Fabric 1.20.1 / NeoForge 1.21.1）
-   cd mod-bridge/forge    && gradle build -Pmc_version=1.20.1
-   cd mod-bridge/fabric   && gradle build -Pmc_version=1.20.1
-   cd mod-bridge/neoforge && gradle build -Pmc_version=1.21.1
-   ```
-   - 多版本构建矩阵与说明：见 `mod-bridge/README.md`
-   - 完整 WebSocket 协议文档：见 `mod-bridge/PROTOCOL.md`
-   - 注意：Node 端会暴露全部 56 个工具，但伴生 Mod 模板只实现了部分玩家动作（详见 `mod-bridge/README.md` 的「能力边界」）。
 
 ---
 
-## 启动模式一览
+## 二、接入网页版 Gemini（复用你的 Gems 人格）
 
-- **完整 ACP 联机模式（推荐）**：`npm start`（或 `node dist/cli.js play`）
-- **独立 MCP Server 模式**（挂载进现有 Gemini CLI / Antigravity / Cursor）：`node dist/cli.js mcp --embedded`
-- **持久化 Daemon 模式**：`npm run daemon`
-- **查看全部 56 个内置工具**：`node dist/cli.js tools`
+新版网页端 Gemini 已支持 **自定义关联应用 → 连接到 MCP 服务器**（要求公网 `https://` 地址）：
+
+1. **给 `38475` 端口配置公网 HTTPS 入口**（任选其一）：
+   - **Cloudflare Tunnel（推荐，无需公网 IP）**：在 Cloudflare Tunnel 添加规则，将你的域名（如 `mcmcp.example.com`）转发到 `http://localhost:38475`（或容器地址 `http://mc-gemini-daemon:38475`）。
+   - **Nginx / Caddy / Lucky / 1Panel 反向代理**：配置 HTTPS 证书并反代至 `http://127.0.0.1:38475`，注意关闭代理缓冲（`proxy_buffering off;`）以保证 SSE 实时推送正常。
+2. **在网页版 Gemini 中绑定 MCP**：
+   - 打开网页版 Gemini → **设置 / 关联应用 → 连接到 MCP 服务器**；
+   - **方式 1（最省心，无需填 Header）**：在「MCP 服务器网址」直接填写路径密钥形式：
+     ```text
+     https://你的域名/mcp/你在.env里设置的DAEMON_TOKEN
+     ```
+   - **方式 2（Header 鉴权）**：网址填 `https://你的域名/mcp`，在「其他设置」中配置请求头 `Authorization: Bearer 你的DAEMON_TOKEN`。
+   - 本项目已自动处理 `/.well-known/*` 规范 `404` 响应、CORS 跨域预检和有状态 `mcp-session-id`。
+3. **开始用你的 Gem 陪玩**：
+   - 绑定成功后，切换到你注册好的 **Gem 人格**，即可直接指挥 Bot 调用全部 56 个 `mc_*` 工具，并读取 `minecraft://state` 与 `minecraft://memory` 共享记忆！
 
 ---
 
-## 内置 56 个全功能玩家工具 (`mc_*`)
+## 三、Web 控制面板使用说明
+
+启动服务后，打开浏览器访问：
+- 本机：`http://127.0.0.1:38475/?token=你的DAEMON_TOKEN`
+- 局域网 / 公网：`https://你的域名/?token=你的DAEMON_TOKEN`
+
+*(首次打开后地址栏的 `?token=...` 会自动写入 `localStorage` 并从 URL 中抹除防泄露，右上角支持一键切换 **浅色 / 深色主题**。)*
+
+### 标签 1：实时监控 & 服内聊天
+- **Bot 当前动态**：实时展示正在执行的任务名称、已耗时秒数、生命值/饱食度、坐标维度、主手装备与情绪；支持一键点击 M3 开关切换 `自卫反击 / 自动进食 / 自动穿甲 / 低血撤退`，以及分类存共享箱、换最强装、睡觉、守卫、回地表和**紧急停止 (`mc_stop`)**。
+- **服务器实时聊天**：同步展示服内公屏与 `[私聊]` 消息，可在底部直接输入文字以 Bot 身份公屏发言或私聊指定玩家。
+- **实时实体雷达 (32m)**：高清视网膜雷达，按当前维度过滤显示玩家、敌对生物、路标与共享箱，并附带 `mc_plan` 多步计划、背包库存与实时 SSE 事件流。
+
+### 标签 2：AI 指挥 & 人格预设 (Gems)
+- **AI 对话指挥台**：直接向容器内的 ACP 会话（或回退 API 规划引擎）发指令操控 Bot。
+- **人格提示词预设**：可以把你在 Gemini 中写好的多个 Gem 提示词粘贴保存到这里，持久化在 `data/.mc-panel-state.json`，一键切换启用后会同步更新 `minecraft://memory` 里的 `activePersona`。
+
+### 标签 3：服务器探测 & 加入/退出管理
+- **服务器一键探测**：输入任意 MC Java 服务器 `地址 + 端口` 点击 **开始探测**，纯 TCP 自动执行 **SLP + Login + MC 1.20.2+ Configuration 握手探测**，快速判断：
+  - 在线状态、延迟、版本号、MOTD、在线人数；
+  - **是否开启正版验证 (`online-mode`)**；
+  - **是原版/插件服还是 Forge / NeoForge / Fabric 模组服**，并给出推荐连接后端；
+  - 点击 **一键填入连接表单** 可自动同步到右侧表单与 Bridge 生成页。
+- **动态管理加入 / 退出**：无需重启容器，直接切换 `mineflayer` / `mod_bridge`、换目标服、切换离线/微软正版、点击 **加入 / 切换服务器** 或 **退出当前服务器**，并支持保存常用服务器书签；若需要微软正版验证，页面顶部会自动弹出设备码验证横幅。
+
+### 标签 4：整合包上传 & 生成伴生 Bridge
+- **上传整合包（支持客户端或服务端清单）**：
+  - **到底传客户端整合包还是服务端整合包？**
+    - **都可以，最推荐传客户端整合包清单或单文件清单**（如 Modrinth `.mrpack`、CurseForge 导出的 `.zip`、Prism/MultiMC 的 `mmc-pack.json`、`manifest.json`、或任意 1 个模组 `.jar`），体积小且包含完整的 MC 版本与加载器信息（上传上限 25MB）。
+    - 如果你的**服务端整合包**包含全部模组 JAR 体积超过 25MB，**不需要传整个包**——只需传里面的 `manifest.json` / `modrinth.index.json` / 任意 1 个 `.jar`，或者**直接在右侧下拉框手动选好加载器和 MC 版本**点击生成，效果完全一致！
+- **生成与下载**：点击 **生成并下载伴生 Bridge ZIP**，下载包内已自动打包好：
+  1. 预填好你当前 WebSocket 地址、Token 和角色名的 **`config/mc-gemini-bridge.json`**；
+  2. 对应加载器的伴生 Mod 源码（`mod-bridge/common` + `mod-bridge/<loader>`）；
+  3. 一键构建脚本 `build-bridge.sh`（Linux/macOS）与 `build-bridge.bat`（Windows）及安装说明。
+
+---
+
+## 四、重度 Mod 整合包服接入教程
+
+纯协议版 `mineflayer` 无法通过 Forge / NeoForge / Fabric 重度模组服的 Mod 列表握手校验，需要切换到 **`MC_BACKEND=mod_bridge`** 模式：
+
+1. **切到 `mod_bridge` 后端**：
+   - 可在 WebUI 标签 3 直接将后端改为 `mod_bridge` 并点击应用，或在 `.env` 设置：
+     ```env
+     MC_BACKEND=mod_bridge
+     MOD_BRIDGE_HOST=0.0.0.0
+     MOD_BRIDGE_PORT=38476
+     MOD_BRIDGE_TOKEN=与DAEMON_TOKEN一致或自定义强密钥
+     ```
+2. **获取并编译伴生桥接 Mod `.jar`**：
+   - 支持 **1.19.2 / 1.20.1 / 1.20.4 / 1.21.1 / 1.21.4** 的 **Fabric / Forge / NeoForge**（可在 WebUI 标签 4 下载定制 ZIP 运行 `build-bridge.sh`，或在源码目录手动构建）：
+     ```bash
+     # 查看完整多版本支持矩阵
+     node dist/cli.js versions
+
+     # 示例：构建 NeoForge 1.21.1 / Forge 1.20.1 / Fabric 1.20.1
+     cd mod-bridge/neoforge && gradle build -Pmc_version=1.21.1
+     cd mod-bridge/forge    && gradle build -Pmc_version=1.20.1
+     cd mod-bridge/fabric   && gradle build -Pmc_version=1.20.1
+     ```
+3. **安装到 Minecraft「服务端」（重要！）**：
+   - 伴生桥接 Mod 是**纯服务端 Mod**，**玩家的游戏客户端不需要安装**；
+   - 将编译产物 `build/libs/*.jar` 放进 **MC 服务端的 `mods/` 目录**；
+   - 将 `config/mc-gemini-bridge.json` 放进 **MC 服务端的 `config/` 目录**（示例）：
+     ```json
+     {
+       "wsUrl": "ws://你的mc-gemini-acp地址:38476/ws",
+       "token": "你的MOD_BRIDGE_TOKEN",
+       "botUsername": "要监控或控制的角色游戏ID",
+       "syncIntervalTicks": 20
+     }
+     ```
+   - 重启 MC 服务端后，Mod 会自动连接 WebSocket，Web 控制面板与 MCP 客户端即可读取在线状态、聊天与已安装模组列表。
+   - 协议与能力边界详见 [mod-bridge/README.md](mod-bridge/README.md) 与 [mod-bridge/PROTOCOL.md](mod-bridge/PROTOCOL.md)。
+
+---
+
+## 五、微软正版缓存、自动登录与 BE 基岩版兼容
+
+- **微软正版登录缓存（无头 Linux / Docker 友好）**：
+  ```env
+  MC_AUTH=microsoft
+  MC_USERNAME=你的正版ID或微软账号标识
+  MC_PROFILES_FOLDER=./.mc-auth-cache
+  ```
+  首次启动会在日志和 WebUI 顶部横幅弹出验证链接与 8 位设备码，手机/浏览器扫码完成一次授权后 Token 永久缓存在 `MC_PROFILES_FOLDER`。
+- **登录插件自动登录（AuthMe / LoginSecurity / nLogin）**：
+  ```env
+  MC_AUTO_LOGIN_PASSWORD=你的登录密码
+  MC_AUTO_LOGIN_COMMAND=/login {password}
+  MC_AUTO_REGISTER=false
+  MC_AUTO_LOGIN_DELAY_MS=1500
+  ```
+  密码全程自动脱敏为 `***`，不会写入日志或泄露给大模型。
+- **BE 基岩版（GeyserMC + Floodgate）兼容**：
+  默认 `MC_GEYSER_PREFIX=.`，配置 `MC_OWNERS=Steve` 时会自动同时匹配 Java 端 `Steve` 和 BE 端 `.Steve`（含空格转下划线归一化），自动解析在线真名并在快照中标注 `[BE]`。
+- **0ms 快捷指令与多路回退**：
+  公屏发 `来` / `停` / `背包` / `护卫` / `存箱子` / `睡觉` / `穿甲` 本地 0ms 直通执行；ACP 超时或限流时自动按 **Gemini 官方 API → OpenAI 兼容端点 → 本地规则** 回退。
+
+---
+
+## 六、单窗口会话复用与跨端记忆互通
+
+- **ACP 持久化单会话**：默认 `ACP_PERSIST_SESSION=true`，将 `sessionId` 缓存到 `.mc-acp-session.json`；重启时优先通过 ACP `session/load` 续接同一窗口并发送轻量重连同步，避免反复新建空白会话。
+- **Streamable HTTP `/mcp` 有状态会话**：默认 `MCP_HTTP_SESSION_MODE=stateful`（支持持久 `mcp-session-id`、`GET` SSE、`DELETE`；可设 `MCP_HTTP_SESSION_ID` 固定单一会话 ID）。
+- **跨端共享记忆资源 (`minecraft://memory`)**：持久化路标、笔记、共同经历、多步计划、共享箱、情绪、当前人格预设与近期聊天记录，网页版 Gemini 与 CLI 客户端切换时上下文无缝衔接。
+
+---
+
+## 七、CLI 命令与 56 个内置工具一览
+
+```bash
+node dist/cli.js play       # 启动完整 Backend + Daemon + ACP 联机桥接
+node dist/cli.js daemon     # 启动持久化 Backend + Web 面板 + Streamable HTTP /mcp
+node dist/cli.js mcp        # 启动独立 MCP Server（加 --http 启 HTTP 模式，--embedded 内嵌 Bot）
+node dist/cli.js tools      # 列出全部 56 个 mc_* 工具
+node dist/cli.js versions   # 查看 ModBridge 多版本支持矩阵
+```
 
 | 类别 | 工具列表 |
 | :--- | :--- |
@@ -116,101 +260,28 @@ MC_AUTO_LOGIN_DELAY_MS=1500
 | **挖矿与采集** | `mc_collect_block`, `mc_dig_block`, `mc_dig_area`, `mc_strip_mine` |
 | **建造与交互** | `mc_place_block`, `mc_build_structure`, `mc_activate_block`, `mc_use_held_item` |
 | **合成与烧炼** | `mc_list_craftable`, `mc_craft`, `mc_smelt` |
-| **箱子与存储** | `mc_inspect_chest`, `mc_chest_transfer`, `mc_shared_chests`（6大类自动分类共享箱）, `mc_store_shared`（自动分类存仓并保护随身装备） |
+| **箱子与存储** | `mc_inspect_chest`, `mc_chest_transfer`, `mc_shared_chests`, `mc_store_shared` |
 | **背包、装备与交易** | `mc_equip`, `mc_equip_best_gear`, `mc_drop_item`, `mc_give_item`, `mc_eat`, `mc_pickup_items`, `mc_trade_villager` |
 | **战斗与生存** | `mc_attack`, `mc_sleep`, `mc_wake_up` |
 | **农牧与钓鱼** | `mc_farm_crops`, `mc_breed_animals`, `mc_fish` |
-| **记忆与路标** | `mc_save_waypoint`, `mc_go_to_waypoint`, `mc_list_waypoints`, `mc_delete_waypoint`, `mc_save_note`, `mc_get_notes`, `mc_plan`（持久化多步计划）, `mc_set_mood`（情绪与共同经历） |
+| **记忆与路标** | `mc_save_waypoint`, `mc_go_to_waypoint`, `mc_list_waypoints`, `mc_delete_waypoint`, `mc_save_note`, `mc_get_notes`, `mc_plan`, `mc_set_mood` |
 | **后台自主模式** | `mc_set_mode`（`self_defense`, `auto_eat`, `auto_armor`, `cowardice`, `follow`, `guard`） |
 | **Mod 整合包扩展** | `mc_list_mods`, `mc_mod_action`, `mc_get_block_nbt` |
 
 ---
 
-### 5. 零依赖 Web 实时控制面板 & 0ms 快捷体验
+## 八、常见问题排查 (FAQ)
 
-- **内置 Web 控制面板**：启动 `npm start` 或 `npm run daemon` 后，浏览器打开日志打印的 `http://127.0.0.1:38475/?token=...`（无头 Linux 可通过 SSH 端口转发访问）即可查看实时 32m 实体雷达、血量/饱食/情绪、多步计划进度、共享箱库存、SSE 事件流并一键急停。
-- **0ms 快路径**：公屏直接发 `来` / `停` / `背包` / `护卫` / `存箱子` / `睡觉` / `穿甲` 本地 0ms 直通执行，同时开启空闲肢体语言（眼神追踪、蹲起回礼）与气候/日夜轻搭话。
-- **ACP 故障多路回退链**：当主 ACP 代理遇到 429 或超时，自动依次回退至 **Gemini 官方 API (`GEMINI_API_KEY`) → OpenAI 兼容端点 (DeepSeek/GLM/MiMo/Ollama) → 本地规则兜底**。
-
----
-
-### 6. 远程 / 网页 MCP（Streamable HTTP `/mcp`）、单窗口会话复用与 BE 基岩版联机
-
-- **标准 Streamable HTTP MCP 端点（默认有状态会话 + SSE）**：
-  - 启动 `npm start` 或 `npm run daemon` 后，Daemon 自动同时暴露 **`http://127.0.0.1:38475/mcp`**（支持 `POST`/`GET` SSE/`DELETE`，支持 `Authorization: Bearer <token>` 或 `?token=<token>` 以及 CORS 跨域预检），可直接接入远端 Gemini CLI、Gemini Enterprise、Open WebUI、LobeChat、MCP Inspector 等远程/网页 MCP 客户端。
-  - 也可单独启动纯 HTTP MCP 服务：
-    ```bash
-    node dist/cli.js mcp --http --embedded --mcp-port 38477 --daemon-token 你的密钥
-    ```
-  - 默认启用 **`MCP_HTTP_SESSION_MODE=stateful`** 持久化 `mcp-session-id`（也可通过 `MCP_HTTP_SESSION_ID` 固定单一会话 ID，或切回 `stateless`）。
-- **单窗口复用与跨端记忆互通（ACP + CLI + 网页）**：
-  - **ACP 单会话续接**：默认开启 `ACP_PERSIST_SESSION=true`，启动后自动把 `sessionId` 缓存至 `.mc-acp-session.json`；下次重启时若 Agent 支持 `loadSession`（如新版 `gemini --acp`），会自动调用 `session/load` 续接同一个会话窗口并发送轻量重连状态（失败或过期时自动回退 `session/new`）。也可用 `ACP_SESSION_ID` / `--session-id` 指定固定会话。
-  - **跨网页/CLI 共享记忆资源**：除 `minecraft://state` 外，MCP Server 额外暴露 **`minecraft://memory`** 资源，实时同步持久化路标、笔记、共同经历、多步计划、共享箱、情绪以及持久化近期聊天记录；后台常驻 `npm run daemon` 并固定 `DAEMON_TOKEN` 后，CLI（`gemini --resume latest`）与网页端书签对话可无缝接力操控同一名玩家角色。
-- **BE 基岩版（通过 GeyserMC + Floodgate 进 Java 服）无缝兼容**：
-  - 默认 `MC_GEYSER_PREFIX=.`：你在 `.env` 填 `MC_OWNERS=Steve` 时，会自动同时匹配 Java 端 `Steve` 和通过 Geyser+Floodgate 进服的 BE 玩家 `.Steve`（含 Xbox 空格转下划线归一化）；`mc_go_to_player`、`mc_whisper`、`mc_give_item`、`mc_look_at`、`follow` 均会自动解析 `.Steve` 在线真名，并在状态快照中标注 `[BE]` 提醒 Gemini 发送适配手机/平板屏幕的简短回复。
-
----
-
-### 7. Docker 一键部署（懒人脚本 / 预构建镜像 / 无头 Linux）
-
-#### 方式 A：一条命令懒人安装（推荐）
-
-在任意装有 Docker 的 Linux / macOS 机器直接粘贴运行，自动引导填写 MC 服务器地址、账号模式、生成固定 `DAEMON_TOKEN`、创建持久化目录并拉起容器（优先拉取 GitHub Actions 自动构建的 `ghcr.io/lynnlin-beep/mc-gemini-acp` 预构建镜像，未拉取到时自动本地构建）：
-
-```bash
-curl -fL --connect-timeout 15 https://raw.githubusercontent.com/LynnLin-beep/mc-gemini-acp/main/scripts/install-docker.sh -o install-docker.sh && bash install-docker.sh
-```
-
-> 若所在网络访问 `raw.githubusercontent.com` 超时，可直接用 SSH 克隆后运行本地脚本（会自动复用当前目录不再重复拉取）：
-> ```bash
-> git clone git@github.com:LynnLin-beep/mc-gemini-acp.git && cd mc-gemini-acp && bash scripts/install-docker.sh
-> ```
-
-全自动无人值守（免交互）示例：
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/LynnLin-beep/mc-gemini-acp/main/scripts/install-docker.sh | \
-  MC_HOST=127.0.0.1 MC_PORT=25565 MC_USERNAME=GeminiPlayer DEPLOY_MODE=acp bash -s -- --yes
-```
-
-#### 方式 B：手动 Docker Compose 部署
-
-项目内置了多阶段构建 [Dockerfile](Dockerfile)（自带 `tini` 优雅停机、非 root `node` 用户、内置健康检查和可选 `@google/gemini-cli`）与 [docker-compose.yml](docker-compose.yml)：
-
-1. **准备配置与持久化目录**：
-   ```bash
-   cp .env.example .env
-   # 建议在 .env 中设置固定的 DAEMON_TOKEN，若 MC 服跑在宿主机上可设 MC_HOST=host.docker.internal
-   mkdir -p data gemini-config
-   ```
-2. **启动完整 ACP + Web 面板 + Streamable HTTP `/mcp` 模式（默认）**：
-   ```bash
-   # 若使用 Gemini CLI OAuth 登录（而非仅靠 GEMINI_API_KEY），首次可先交互登录一次（凭据会保存在 ./gemini-config）：
-   docker compose run --rm mc-gemini-acp gemini
-
-   # 构建并后台启动
-   docker compose up -d --build
-   docker compose logs -f mc-gemini-acp
-   ```
-   - 微软正版账号（`MC_AUTH=microsoft`）首次启动会在日志打印设备码，扫码验证后自动持久化到 `./data/.mc-auth-cache/`；记忆、近期聊天与 ACP 单窗口会话 ID 持久化到 `./data/`。
-3. **仅启动纯 Daemon + Web 面板 + 远程/网页 `/mcp`（无需容器内 Gemini CLI，镜像更轻量）**：
-   ```bash
-   docker compose --profile daemon up -d --build mc-gemini-daemon
-   ```
-4. **宿主机访问**：
-   - Web 控制面板：`http://127.0.0.1:38475/?token=你在.env里设置的DAEMON_TOKEN`
-   - Streamable HTTP MCP：`http://127.0.0.1:38475/mcp`（默认 `127.0.0.1` 仅本机可访问；如需公网/局域网访问请配合 Nginx/Caddy HTTPS 反向代理或调整 `docker-compose.yml` 的端口绑定）
-   - 若 Linux 宿主机提示 `./data` 权限不足，可执行 `chown -R 1000:1000 data gemini-config`。
-
----
-
-## 验证与测试
-
-```bash
-npm run typecheck
-npm run build
-npm test
-```
+- **进服立刻被踢，提示 `You are trying to connect to a server that is running NeoForge/Forge...`**：
+  说明目标是重度 Mod 服，去 WebUI 标签 3 切到 `mod_bridge` 模式，并在服务端安装对应版本的伴生桥接 Mod。
+- **Docker 内连不上宿主机跑的 MC 服**：
+  容器内 `127.0.0.1` 指的是容器自己，请将 `MC_HOST` 设为 `host.docker.internal`（Compose 已内置 `host-gateway` 映射）。
+- **网页版 Gemini 绑定 `/mcp` 时提示需要 HTTPS 或认证失败**：
+  必须使用公网 `https://` 域名反代到 `38475`，并直接使用带路径密钥的地址 `https://你的域名/mcp/你的DAEMON_TOKEN`。
+- **验证本地构建与测试**：
+  ```bash
+  npm run typecheck && npm run build && npm test
+  ```
 
 ---
 
