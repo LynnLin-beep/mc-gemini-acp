@@ -388,11 +388,41 @@ export class BridgeBuildManager {
       const gradleUserHome = path.join(this.cacheDir, '.gradle-home');
       await fs.mkdir(gradleUserHome, { recursive: true });
 
+      const initScriptArgs: string[] = [];
+      if (process.env.MC_BRIDGE_DISABLE_MIRROR !== '1') {
+        const initScriptPath = path.join(workRoot, 'mirror-init.gradle');
+        const initScript = [
+          'void rewriteNeoForgeRepo(repo) {',
+          '    if (repo instanceof MavenArtifactRepository) {',
+          '        def u = repo.url.toString()',
+          '        if (u.startsWith("https://maven.neoforged.net/releases")) {',
+          '            repo.url = "https://neoforged.forgecdn.net/releases/"',
+          '        } else if (u.startsWith("https://maven.neoforged.net/mojang-meta")) {',
+          '            repo.url = "https://neoforged.forgecdn.net/mojang-meta/"',
+          '        }',
+          '    }',
+          '}',
+          'beforeSettings { settings ->',
+          '    settings.pluginManagement.repositories.all { repo -> rewriteNeoForgeRepo(repo) }',
+          '}',
+          'allprojects {',
+          '    repositories.all { repo -> rewriteNeoForgeRepo(repo) }',
+          '    buildscript {',
+          '        repositories.all { repo -> rewriteNeoForgeRepo(repo) }',
+          '    }',
+          '}',
+          '',
+        ].join('\n');
+        await fs.writeFile(initScriptPath, initScript, 'utf8');
+        initScriptArgs.push('-I', initScriptPath);
+      }
+
       const proxyArgs = parseProxyJvmArgs(process.env);
       const gradleArgs = [
         'build',
         '--no-daemon',
         '--console=plain',
+        ...initScriptArgs,
         `-Pmc_version=${mcVersion}`,
         ...proxyArgs,
       ];
@@ -419,22 +449,31 @@ export class BridgeBuildManager {
           for (const line of lines) {
             this.pushLog(job, line);
             const lower = line.toLowerCase();
-            if (lower.includes('> configure project')) {
+            if (lower.includes('> configure project') || lower.includes('> task :createminecraftartifacts')) {
               job.progress = Math.max(job.progress, 38);
-              job.stage = 'Gradle 配置项目并下载 MC / Loader 依赖...';
+              job.stage = 'Gradle 正在准备 Minecraft / Loader 依赖与开发工件...';
+            } else if (lower.includes('started working on download')) {
+              job.progress = Math.max(job.progress, 44);
+              job.stage = '正在下载 Minecraft 核心与映射表...';
+            } else if (lower.includes('started working on decompile') || lower.includes('started working on patch')) {
+              job.progress = Math.max(job.progress, 54);
+              job.stage = '正在反编译并应用 Mod Loader 补丁...';
+            } else if (lower.includes('started working on recompile')) {
+              job.progress = Math.max(job.progress, 64);
+              job.stage = '正在重编译映射后的游戏环境...';
             } else if (lower.includes('download') || lower.includes('resolving')) {
               job.progress = Math.min(62, Math.max(job.progress + 1, 42));
-            } else if (lower.includes('> task :processresources')) {
-              job.progress = Math.max(job.progress, 66);
-              job.stage = '正在处理 Mod 元数据与资源文件...';
             } else if (lower.includes('> task :compilejava')) {
-              job.progress = Math.max(job.progress, 74);
+              job.progress = Math.max(job.progress, 76);
               job.stage = '正在编译 Java 桥接源码...';
+            } else if (lower.includes('> task :processresources')) {
+              job.progress = Math.max(job.progress, 82);
+              job.stage = '正在处理 Mod 元数据与资源文件...';
             } else if (lower.includes('> task :jar') || lower.includes('> task :remapjar')) {
-              job.progress = Math.max(job.progress, 84);
+              job.progress = Math.max(job.progress, 88);
               job.stage = '正在打包并重映射 Mod JAR...';
             } else if (lower.includes('build successful')) {
-              job.progress = Math.max(job.progress, 90);
+              job.progress = Math.max(job.progress, 91);
               job.stage = 'Gradle 编译完成，正在提取产物...';
             }
           }
