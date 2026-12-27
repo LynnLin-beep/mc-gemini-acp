@@ -1,10 +1,16 @@
 package io.mcgemini.bridge.neoforge;
 
 import com.mojang.authlib.GameProfile;
+import com.mojang.authlib.properties.Property;
 import io.netty.channel.embedded.EmbeddedChannel;
+import java.util.Collections;
+import java.util.List;
 import java.util.Optional;
+import java.util.UUID;
+import net.minecraft.world.entity.player.Player;
 import java.util.function.Consumer;
 import net.minecraft.core.BlockPos;
+import net.minecraft.ChatFormatting;
 import net.minecraft.core.UUIDUtil;
 import net.minecraft.network.Connection;
 import net.minecraft.network.DisconnectionDetails;
@@ -26,6 +32,7 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.network.connection.ConnectionType;
+import net.neoforged.neoforge.network.registration.NetworkRegistry;
 import org.jetbrains.annotations.Nullable;
 
 /**
@@ -50,17 +57,30 @@ public final class GeminiBotPlayer extends ServerPlayer {
         this.botConnection = botConnection;
     }
 
+    public record ProfileProperty(String name, String value, @Nullable String signature) {}
+
     public static GeminiBotPlayer spawn(
             MinecraftServer server,
             String username,
             @Nullable Consumer<String> onDeathCallback
     ) {
+        return spawn(server, username, null, Collections.emptyList(), onDeathCallback);
+    }
+
+    public static GeminiBotPlayer spawn(
+            MinecraftServer server,
+            String username,
+            @Nullable UUID explicitUuid,
+            @Nullable List<ProfileProperty> properties,
+            @Nullable Consumer<String> onDeathCallback
+    ) {
         ServerLevel overworld = server.overworld();
-        GameProfile profile = resolveProfile(server, username);
+        GameProfile profile = resolveProfile(server, username, explicitUuid, properties);
         ClientInformation info = ClientInformation.createDefault();
         BotConnection conn = new BotConnection();
         // Registering on an EmbeddedChannel triggers channelActive() so channel & remoteAddress are non-null.
         new EmbeddedChannel(conn);
+        NetworkRegistry.configureMockConnection(conn);
 
         GeminiBotPlayer bot = new GeminiBotPlayer(server, overworld, profile, info, conn);
         bot.onDeathCallback = onDeathCallback;
@@ -84,8 +104,11 @@ public final class GeminiBotPlayer extends ServerPlayer {
         if (bot.gameMode.getGameModeForPlayer() == GameType.SPECTATOR) {
             bot.setGameMode(GameType.SURVIVAL);
         }
+        // Enable all skin overlay layers (hat, jacket, sleeves, pants, cape)
+        bot.getEntityData().set(DATA_PLAYER_MODE_CUSTOMISATION, (byte) 0x7F);
         bot.setYHeadRot(bot.getYRot());
         bot.unsetRemoved();
+        server.invalidateStatus();
         return bot;
     }
 
@@ -106,18 +129,41 @@ public final class GeminiBotPlayer extends ServerPlayer {
         }
     }
 
-    private static GameProfile resolveProfile(MinecraftServer server, String username) {
-        try {
-            if (server.getProfileCache() != null) {
-                Optional<GameProfile> cached = server.getProfileCache().get(username);
-                if (cached.isPresent() && cached.get().getId() != null) {
-                    return cached.get();
+    private static GameProfile resolveProfile(
+            MinecraftServer server,
+            String username,
+            @Nullable UUID explicitUuid,
+            @Nullable List<ProfileProperty> properties
+    ) {
+        GameProfile profile = null;
+        if (explicitUuid != null) {
+            profile = new GameProfile(explicitUuid, username);
+        } else {
+            try {
+                if (server.getProfileCache() != null) {
+                    Optional<GameProfile> cached = server.getProfileCache().get(username);
+                    if (cached.isPresent() && cached.get().getId() != null) {
+                        profile = cached.get();
+                    }
+                }
+            } catch (Exception ignored) {
+                // fall back to offline profile
+            }
+            if (profile == null) {
+                profile = UUIDUtil.createOfflineProfile(username);
+            }
+        }
+        if (properties != null && !properties.isEmpty()) {
+            for (ProfileProperty prop : properties) {
+                if (prop != null && prop.name() != null && prop.value() != null) {
+                    profile.getProperties().put(
+                            prop.name(),
+                            new Property(prop.name(), prop.value(), prop.signature())
+                    );
                 }
             }
-        } catch (Exception ignored) {
-            // fall back to offline profile
         }
-        return UUIDUtil.createOfflineProfile(username);
+        return profile;
     }
 
     public boolean isVirtualAlive() {
@@ -338,11 +384,20 @@ public final class GeminiBotPlayer extends ServerPlayer {
         public void disconnect(DisconnectionDetails details) {
             if (!this.botConn.isConnected()) return;
             this.botConn.disconnect(details);
-            this.server.execute(() -> {
+            Runnable doRemove = () -> {
                 if (!this.player.isRemoved()) {
+                    Component leaveMsg = Component.translatable("multiplayer.player.left", this.player.getDisplayName())
+                            .withStyle(ChatFormatting.YELLOW);
                     this.server.getPlayerList().remove(this.player);
+                    this.server.getPlayerList().broadcastSystemMessage(leaveMsg, false);
+                    this.server.invalidateStatus();
                 }
-            });
+            };
+            if (this.server.isSameThread()) {
+                doRemove.run();
+            } else {
+                this.server.execute(doRemove);
+            }
         }
     }
 }

@@ -1653,7 +1653,9 @@ export const CONTROL_PANEL_HTML = `<!doctype html>
       // KPI 1: Connection
       document.getElementById('kpiConnTitle').textContent = s.connected
         ? '已在线 · ' + s.username
-        : (s.backend === 'mod_bridge' ? '等待伴生 Mod 连入' : '未连接服务器');
+        : (lastConnection && lastConnection.disconnectedManually
+          ? '已手动退出服务器'
+          : (s.backend === 'mod_bridge' ? '等待伴生 Mod 连入' : '未连接服务器'));
       document.getElementById('kpiConnSub').textContent = backendText + ' · ' + (s.version || 'auto');
 
       // KPI 2 + Hero Activity Card
@@ -2002,8 +2004,13 @@ export const CONTROL_PANEL_HTML = `<!doctype html>
         const res = await api('/api/connection/connect', { method: 'POST', body: JSON.stringify(payload) });
         clearInterval(connInFlightTimer); connInFlightTimer = null;
         if (res.connection) renderConnection(res.connection, res.servers);
-        showToast(payload.backend === 'mod_bridge' ? 'ModBridge 已开始监听，等待服务端 Mod 连入' : '已发起连接 ' + payload.host + ':' + payload.port);
+        showToast(
+          payload.backend === 'mod_bridge'
+            ? (res.connection && res.connection.connected ? 'ModBridge 已连接，Bot 已进入服务器' : 'ModBridge 已开始监听，等待服务端 Mod 连入')
+            : '已发起连接 ' + payload.host + ':' + payload.port
+        );
         await refresh();
+        if (lastProbe) { probeServer().catch(() => {}); }
       } catch (e) {
         clearInterval(connInFlightTimer); connInFlightTimer = null;
         liveEl.className = 'chip off';
@@ -2031,16 +2038,21 @@ export const CONTROL_PANEL_HTML = `<!doctype html>
 
     async function disconnectServer() {
       const btn = document.getElementById('disconnectBtn');
+      const origText = btn.textContent;
       btn.disabled = true;
+      btn.textContent = '正在退出...';
+      pushLocalLog('connection', 'warn', '提交退出当前服务器指令...');
       try {
         const res = await api('/api/connection/disconnect', { method: 'POST', body: '{}' });
         if (res.connection) renderConnection(res.connection, undefined);
         showToast('Bot 已退出当前服务器');
         await refresh();
+        if (lastProbe) { probeServer().catch(() => {}); }
       } catch (e) {
         pushLocalLog('connection', 'error', '断开连接出错', e.message);
         showToast('断开失败：' + e.message);
       } finally {
+        btn.textContent = origText;
         btn.disabled = false;
       }
     }

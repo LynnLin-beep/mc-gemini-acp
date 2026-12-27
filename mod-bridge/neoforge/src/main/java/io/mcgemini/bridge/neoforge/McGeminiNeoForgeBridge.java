@@ -1,6 +1,7 @@
 package io.mcgemini.bridge.neoforge;
 
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import io.mcgemini.bridge.core.BridgeConfig;
 import io.mcgemini.bridge.core.BridgeWsClient;
@@ -9,6 +10,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
+import java.util.UUID;
 import java.util.Locale;
 import java.util.Map;
 import net.minecraft.SharedConstants;
@@ -66,6 +68,10 @@ public final class McGeminiNeoForgeBridge {
     private volatile MinecraftServer currentServer;
     private GeminiBotPlayer virtualBot;
     private boolean manuallyDespawned = false;
+    private volatile String activeBotUsername;
+    private volatile UUID activeBotUuid;
+    private volatile String activeAuthMode = "offline";
+    private volatile List<GeminiBotPlayer.ProfileProperty> activeProfileProperties = java.util.Collections.emptyList();
 
     // 20 TPS task & autonomous mode state (accessed strictly on server thread)
     private int tickCounter = 0;
@@ -86,8 +92,24 @@ public final class McGeminiNeoForgeBridge {
     public void onServerStarted(ServerStartedEvent event) {
         this.currentServer = event.getServer();
         this.manuallyDespawned = false;
-        this.wsClient = new BridgeWsClient(config, this::sendHello, this::handleNodeMessage, LOGGER::info);
+        this.wsClient = new BridgeWsClient(config, this::sendHello, this::handleWsDisconnected, this::handleNodeMessage, LOGGER::info);
         this.wsClient.start();
+    }
+
+    private void handleWsDisconnected() {
+        MinecraftServer server = this.currentServer;
+        if (server == null) return;
+        server.execute(() -> {
+            this.activeGoal = null;
+            this.modeFollowTarget = null;
+            this.modeGuardCenter = null;
+            if (this.virtualBot != null) {
+                LOGGER.info("[mc-gemini-bridge] Daemon disconnected; despawning virtual player {}.",
+                        this.virtualBot.getGameProfile().getName());
+                GeminiBotPlayer.despawn(server, this.virtualBot);
+                this.virtualBot = null;
+            }
+        });
     }
 
     @SubscribeEvent
@@ -156,13 +178,29 @@ public final class McGeminiNeoForgeBridge {
     }
 
     private ServerPlayer ensureBotSpawned(MinecraftServer server) {
+        String targetName = (this.activeBotUsername != null && !this.activeBotUsername.isBlank())
+                ? this.activeBotUsername
+                : config.botUsername;
+        UUID targetUuid = this.activeBotUuid;
+        List<GeminiBotPlayer.ProfileProperty> targetProps = this.activeProfileProperties;
+
         ServerPlayer existing = getActivePlayer(server);
         if (existing != null) {
-            return existing;
+            boolean identityChanged = (existing == this.virtualBot)
+                    && ((targetUuid != null && !targetUuid.equals(existing.getUUID()))
+                    || !targetName.equals(existing.getGameProfile().getName()));
+            if (!identityChanged) {
+                return existing;
+            }
+            LOGGER.info("[mc-gemini-bridge] Identity updated (mode={}, name={}, uuid={}); respawning virtual player...",
+                    this.activeAuthMode, targetName, targetUuid);
+            GeminiBotPlayer.despawn(server, this.virtualBot);
+            this.virtualBot = null;
         }
         this.manuallyDespawned = false;
-        LOGGER.info("[mc-gemini-bridge] Spawning virtual ServerPlayer '{}' into world...", config.botUsername);
-        this.virtualBot = GeminiBotPlayer.spawn(server, config.botUsername, deathMsg -> {
+        LOGGER.info("[mc-gemini-bridge] Spawning virtual ServerPlayer '{}' (mode={}, uuid={}, props={}) into world...",
+                targetName, this.activeAuthMode, targetUuid, targetProps != null ? targetProps.size() : 0);
+        this.virtualBot = GeminiBotPlayer.spawn(server, targetName, targetUuid, targetProps, deathMsg -> {
             if (wsClient != null && wsClient.isConnected()) {
                 JsonObject ev = new JsonObject();
                 ev.addProperty("type", "event");
@@ -458,15 +496,73 @@ public final class McGeminiNeoForgeBridge {
         return BuiltInRegistries.ITEM.getKey(stack.getItem()).toString();
     }
 
+    private void applyIdentityFromMessage(JsonObject msg) {
+        if (msg.has("sessionUsername") && !msg.get("sessionUsername").isJsonNull()) {
+            String s = msg.get("sessionUsername").getAsString().trim();
+            if (!s.isEmpty()) {
+                this.activeBotUsername = s;
+            }
+        }
+        if (msg.has("identity") && msg.get("identity").isJsonObject()) {
+            JsonObject id = msg.getAsJsonObject("identity");
+            if (id.has("username") && !id.get("username").isJsonNull()) {
+                String u = id.get("username").getAsString().trim();
+                if (!u.isEmpty()) {
+                    this.activeBotUsername = u;
+                }
+            }
+            if (id.has("authMode") && !id.get("authMode").isJsonNull()) {
+                this.activeAuthMode = id.get("authMode").getAsString();
+            }
+            if (id.has("uuid") && !id.get("uuid").isJsonNull()) {
+                try {
+                    String raw = id.get("uuid").getAsString().trim();
+                    if (raw.length() == 32 && !raw.contains("-")) {
+                        raw = raw.substring(0, 8) + "-" + raw.substring(8, 12) + "-"
+                                + raw.substring(12, 16) + "-" + raw.substring(16, 20) + "-"
+                                + raw.substring(20);
+                    }
+                    this.activeBotUuid = UUID.fromString(raw);
+                } catch (IllegalArgumentException ignored) {
+                    // ignore malformed UUID
+                }
+            }
+            List<GeminiBotPlayer.ProfileProperty> props = new java.util.ArrayList<>();
+            if (id.has("properties") && id.get("properties").isJsonArray()) {
+                for (JsonElement el : id.getAsJsonArray("properties")) {
+                    if (!el.isJsonObject()) continue;
+                    JsonObject p = el.getAsJsonObject();
+                    String name = p.has("name") && !p.get("name").isJsonNull() ? p.get("name").getAsString() : null;
+                    String val = p.has("value") && !p.get("value").isJsonNull() ? p.get("value").getAsString() : null;
+                    String sig = p.has("signature") && !p.get("signature").isJsonNull() ? p.get("signature").getAsString() : null;
+                    if (name != null && val != null) {
+                        props.add(new GeminiBotPlayer.ProfileProperty(name, val, sig));
+                    }
+                }
+            }
+            this.activeProfileProperties = props;
+        }
+    }
+
     private void handleNodeMessage(JsonObject msg) {
         MinecraftServer server = this.currentServer;
         if (server == null || !msg.has("type")) return;
         String type = msg.get("type").getAsString();
 
         if ("welcome".equals(type) || "spawn_bot".equals(type)) {
+            applyIdentityFromMessage(msg);
+            boolean autoSpawn = !msg.has("autoSpawn") || msg.get("autoSpawn").getAsBoolean();
             server.execute(() -> {
-                if (!this.manuallyDespawned || "spawn_bot".equals(type)) {
-                    ensureBotSpawned(server);
+                try {
+                    if ("spawn_bot".equals(type) || autoSpawn) {
+                        this.manuallyDespawned = false;
+                        ServerPlayer bot = ensureBotSpawned(server);
+                        if (bot != null && wsClient != null && wsClient.isConnected()) {
+                            wsClient.sendJson(ProtocolModels.stateUpdate(null, serializePlayer(bot)));
+                        }
+                    }
+                } catch (Throwable t) {
+                    LOGGER.error("[mc-gemini-bridge] Failed to spawn virtual player: {}", t.getMessage(), t);
                 }
             });
             return;

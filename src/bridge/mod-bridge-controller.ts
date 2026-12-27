@@ -15,10 +15,19 @@ import type {
 import {
   MOD_BRIDGE_PROTOCOL_VERSION,
   toActionResult,
+  type ModBotIdentity,
   type ModToNodeMessage,
   type NodeToModMessage,
 } from './mod-protocol.js';
+import { resolveModBridgeIdentity, type ResolveIdentityOptions } from './identity-resolver.js';
+import type { MsaCodeData } from '../bot/bot-controller.js';
 import { SimpleWsServer, type WsPeer } from './ws-server.js';
+
+export interface ModBridgeControllerOptions {
+  identityResolver?: (opts: ResolveIdentityOptions) => Promise<ModBotIdentity>;
+  onMsaCode?: (data: MsaCodeData) => void;
+  autoSpawn?: boolean;
+}
 
 interface PendingAction {
   resolve: (result: ActionResult) => void;
@@ -42,11 +51,18 @@ export class ModBridgeController extends EventEmitter implements IBotBackend {
   private customActions: string[] = [];
   private modLoader = 'unknown';
   private latestState: BotSnapshot;
+  private resolvedIdentity: ModBotIdentity | null = null;
+  private readonly identityResolver: (opts: ResolveIdentityOptions) => Promise<ModBotIdentity>;
+  private readonly onMsaCode?: (data: MsaCodeData) => void;
+  private readonly autoSpawn: boolean;
 
-  constructor(private readonly config: AppConfig) {
+  constructor(private readonly config: AppConfig, options: ModBridgeControllerOptions = {}) {
     super();
     this.memory = new BotMemory(config.memoryPath);
     this.latestState = this.createEmptySnapshot();
+    this.identityResolver = options.identityResolver ?? resolveModBridgeIdentity;
+    this.onMsaCode = options.onMsaCode;
+    this.autoSpawn = options.autoSpawn ?? true;
     this.wsServer = new SimpleWsServer({
       host: config.modBridge.host,
       port: config.modBridge.port,
@@ -57,6 +73,8 @@ export class ModBridgeController extends EventEmitter implements IBotBackend {
         modLoader: this.modLoader,
         modsCount: this.loadedMods.length,
         username: this.latestState.username,
+        authMode: this.resolvedIdentity?.authMode ?? this.config.mc.auth,
+        uuid: this.resolvedIdentity?.uuid ?? null,
       }),
     });
 
@@ -100,13 +118,55 @@ export class ModBridgeController extends EventEmitter implements IBotBackend {
 
   async connect(): Promise<void> {
     await this.memory.load();
+    try {
+      this.resolvedIdentity = await this.identityResolver({
+        auth: this.config.mc.auth,
+        username: this.config.mc.username,
+        profilesFolder: this.config.mc.profilesFolder,
+        onMsaCode: (data) => {
+          this.emitBotEvent(
+            'auth_required',
+            'urgent',
+            `[微软正版登录] 请在浏览器打开 ${data.verification_uri} 并输入验证码: ${data.user_code}`,
+            { verification_uri: data.verification_uri, user_code: data.user_code }
+          );
+          if (this.onMsaCode) {
+            this.onMsaCode(data);
+          } else {
+            console.error(
+              `[mc-gemini-acp][Microsoft Auth] 请在浏览器打开 ${data.verification_uri} 并输入验证码: ${data.user_code}`
+            );
+          }
+        },
+      });
+      this.latestState.username = this.resolvedIdentity.username;
+      console.error(
+        `[ModBridge] Identity resolved: ${this.resolvedIdentity.username} (auth=${this.resolvedIdentity.authMode}, uuid=${this.resolvedIdentity.uuid}, props=${this.resolvedIdentity.properties?.length ?? 0})`
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error(`[ModBridge] Identity resolution failed, falling back to offline identity: ${msg}`);
+      this.resolvedIdentity = await this.identityResolver({
+        auth: 'offline',
+        username: this.config.mc.username,
+      });
+      this.latestState.username = this.resolvedIdentity.username;
+    }
     await this.wsServer.start();
+    // Wait briefly (up to 3.5s) for the companion mod to connect & complete handshake
+    // so WebUI connect requests immediately reflect online status.
+    const deadline = Date.now() + 3500;
+    while (!this.latestState.connected && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 120));
+    }
   }
 
   async disconnect(): Promise<void> {
     if (this.activePeer && this.activePeer.isOpen()) {
       try {
         this.activePeer.sendJson({ type: 'despawn_bot' } satisfies NodeToModMessage);
+        // Give the TCP frame a brief window to flush before closing the WebSocket server
+        await new Promise((r) => setTimeout(r, 150));
       } catch {
         // ignore send errors during shutdown
       }
@@ -401,7 +461,9 @@ export class ModBridgeController extends EventEmitter implements IBotBackend {
       this.loadedMods = Array.isArray(msg.mods) ? msg.mods : [];
       this.customActions = Array.isArray(msg.customActions) ? msg.customActions : [];
       this.latestState.connected = true;
-      this.latestState.username = msg.username || this.config.mc.username;
+      const effectiveUsername =
+        this.resolvedIdentity?.username || msg.username || this.config.mc.username;
+      this.latestState.username = effectiveUsername;
       this.latestState.version = msg.mcVersion || 'modded';
       this.latestState.modLoader = this.modLoader;
       this.latestState.loadedMods = this.loadedMods;
@@ -410,7 +472,9 @@ export class ModBridgeController extends EventEmitter implements IBotBackend {
         type: 'welcome',
         protocolVersion: MOD_BRIDGE_PROTOCOL_VERSION,
         profile: this.config.mc.profile,
-        sessionUsername: this.latestState.username,
+        sessionUsername: effectiveUsername,
+        ...(this.resolvedIdentity ? { identity: this.resolvedIdentity } : {}),
+        autoSpawn: this.autoSpawn,
       } satisfies NodeToModMessage);
 
       this.emitBotEvent(

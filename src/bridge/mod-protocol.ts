@@ -2,6 +2,21 @@ import type { ActionResult, BotEventType, BotSnapshot, LoadedModInfo } from '../
 
 export const MOD_BRIDGE_PROTOCOL_VERSION = 1;
 
+export interface ModProfileProperty {
+  name: string;
+  value: string;
+  signature?: string;
+}
+
+export interface ModBotIdentity {
+  authMode: 'offline' | 'microsoft';
+  username: string;
+  /** Standard 36-character dashed UUID matching Mojang/OfflinePlayer format */
+  uuid: string;
+  /** Optional signed Mojang profile properties (e.g. skin/cape textures) */
+  properties?: ModProfileProperty[];
+}
+
 export interface ModHelloMessage {
   type: 'hello';
   protocolVersion?: number;
@@ -52,6 +67,8 @@ export interface NodeWelcomeMessage {
   protocolVersion: number;
   profile: string;
   sessionUsername: string;
+  identity?: ModBotIdentity;
+  autoSpawn?: boolean;
 }
 
 export interface NodeExecuteActionMessage {
@@ -73,6 +90,7 @@ export interface NodePingMessage {
 
 export interface NodeSpawnBotMessage {
   type: 'spawn_bot';
+  identity?: ModBotIdentity;
 }
 
 export interface NodeDespawnBotMessage {

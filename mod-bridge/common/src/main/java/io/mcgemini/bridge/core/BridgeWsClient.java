@@ -23,6 +23,7 @@ public final class BridgeWsClient {
 
     private final BridgeConfig config;
     private final Runnable onConnected;
+    private final Runnable onDisconnected;
     private final Consumer<JsonObject> messageHandler;
     private final Consumer<String> logger;
     private final HttpClient httpClient;
@@ -37,8 +38,19 @@ public final class BridgeWsClient {
             Consumer<JsonObject> messageHandler,
             Consumer<String> logger
     ) {
+        this(config, onConnected, null, messageHandler, logger);
+    }
+
+    public BridgeWsClient(
+            BridgeConfig config,
+            Runnable onConnected,
+            Runnable onDisconnected,
+            Consumer<JsonObject> messageHandler,
+            Consumer<String> logger
+    ) {
         this.config = config;
         this.onConnected = onConnected;
+        this.onDisconnected = onDisconnected;
         this.messageHandler = messageHandler;
         this.logger = logger != null ? logger : System.out::println;
         this.httpClient = HttpClient.newBuilder()
@@ -117,7 +129,7 @@ public final class BridgeWsClient {
                         return;
                     }
                     if (err != null) {
-                        logger.accept("[mc-gemini-bridge] Connect failed (" + err.getMessage() + "), retrying in 5s...");
+                        logger.accept("[mc-gemini-bridge] Connect failed (" + err.getMessage() + "), retrying in 2s...");
                         scheduleReconnect();
                         return;
                     }
@@ -139,13 +151,19 @@ public final class BridgeWsClient {
         scheduler.schedule(() -> {
             reconnectScheduled.set(false);
             connectNow();
-        }, 5, TimeUnit.SECONDS);
+        }, 2, TimeUnit.SECONDS);
     }
 
     private void handleDisconnect(WebSocket webSocket) {
         // Ignore callbacks from a superseded socket so they cannot null out a newer connection.
         if (this.socket == webSocket) {
             this.socket = null;
+            if (this.onDisconnected != null) {
+                try {
+                    this.onDisconnected.run();
+                } catch (Exception ignored) {
+                }
+            }
             scheduleReconnect();
         }
     }
