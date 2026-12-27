@@ -71,11 +71,21 @@ export interface NodePingMessage {
   timestamp: number;
 }
 
+export interface NodeSpawnBotMessage {
+  type: 'spawn_bot';
+}
+
+export interface NodeDespawnBotMessage {
+  type: 'despawn_bot';
+}
+
 export type NodeToModMessage =
   | NodeWelcomeMessage
   | NodeExecuteActionMessage
   | NodeGetStateMessage
-  | NodePingMessage;
+  | NodePingMessage
+  | NodeSpawnBotMessage
+  | NodeDespawnBotMessage;
 
 export function toActionResult(msg: ModActionResultMessage): ActionResult {
   return {

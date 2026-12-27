@@ -1862,10 +1862,14 @@ export const CONTROL_PANEL_HTML = `<!doctype html>
         document.getElementById('connOwners').value = (conn.owners || []).join(', ');
         document.getElementById('probeHost').value = conn.host || 'host.docker.internal';
         document.getElementById('probePort').value = conn.port || 25565;
-        const isLanOrLocal = /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(location.hostname);
-        document.getElementById('bridgeWsUrl').value = isLanOrLocal
+        const lanRegex = /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/;
+        const isLanLoc = lanRegex.test(location.hostname);
+        const isLanHost = conn.host && lanRegex.test(conn.host) && !/^(localhost|127\.)/.test(conn.host);
+        document.getElementById('bridgeWsUrl').value = isLanLoc
           ? 'ws://' + location.hostname + ':38476/ws'
-          : 'ws://127.0.0.1:38476/ws';
+          : isLanHost
+            ? 'ws://' + conn.host + ':38476/ws'
+            : 'ws://127.0.0.1:38476/ws';
         document.getElementById('bridgeBotUser').value = conn.username || 'GeminiPlayer';
       }
 

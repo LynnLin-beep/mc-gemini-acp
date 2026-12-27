@@ -104,6 +104,13 @@ export class ModBridgeController extends EventEmitter implements IBotBackend {
   }
 
   async disconnect(): Promise<void> {
+    if (this.activePeer && this.activePeer.isOpen()) {
+      try {
+        this.activePeer.sendJson({ type: 'despawn_bot' } satisfies NodeToModMessage);
+      } catch {
+        // ignore send errors during shutdown
+      }
+    }
     for (const [id, pending] of this.pendingActions) {
       clearTimeout(pending.timer);
       pending.resolve({

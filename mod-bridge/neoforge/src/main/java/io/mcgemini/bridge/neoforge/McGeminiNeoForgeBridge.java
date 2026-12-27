@@ -5,29 +5,57 @@ import com.google.gson.JsonObject;
 import io.mcgemini.bridge.core.BridgeConfig;
 import io.mcgemini.bridge.core.BridgeWsClient;
 import io.mcgemini.bridge.core.ProtocolModels;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.TimeUnit;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import net.minecraft.SharedConstants;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.monster.Enemy;
+import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.food.FoodProperties;
+import net.minecraft.world.item.ArmorItem;
+import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.SwordItem;
+import net.minecraft.world.item.TieredItem;
+import net.minecraft.world.level.block.BedBlock;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.Vec3;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.ModList;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.fml.loading.FMLPaths;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.ServerChatEvent;
+import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.event.server.ServerStartedEvent;
 import net.neoforged.neoforge.event.server.ServerStoppingEvent;
+import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Multi-version NeoForge companion mod (1.20.4 / 1.21.1 / 1.21.4)
- * sharing the pure-Java-17 io.mcgemini.bridge.core WebSocket client.
+ * Full-featured NeoForge 1.21.x companion mod that spawns a real visible
+ * GeminiBotPlayer (ServerPlayer) into the Minecraft world and executes
+ * movement, mining, building, combat, inventory, chat, and perception tools
+ * over the mc-gemini-mod-bridge v1 WebSocket protocol.
  */
 @Mod("mc_gemini_bridge")
 public final class McGeminiNeoForgeBridge {
@@ -36,7 +64,18 @@ public final class McGeminiNeoForgeBridge {
     private final BridgeConfig config;
     private BridgeWsClient wsClient;
     private volatile MinecraftServer currentServer;
-    private ScheduledExecutorService stateScheduler;
+    private GeminiBotPlayer virtualBot;
+    private boolean manuallyDespawned = false;
+
+    // 20 TPS task & autonomous mode state (accessed strictly on server thread)
+    private int tickCounter = 0;
+    private ActiveGoal activeGoal = null;
+    private boolean modeAutoEat = true;
+    private boolean modeSelfDefense = true;
+    private String modeFollowTarget = null;
+    private double modeFollowRange = 3.0;
+    private Vec3 modeGuardCenter = null;
+    private double modeGuardRadius = 12.0;
 
     public McGeminiNeoForgeBridge() {
         this.config = BridgeConfig.loadOrCreate(FMLPaths.CONFIGDIR.get());
@@ -46,46 +85,19 @@ public final class McGeminiNeoForgeBridge {
     @SubscribeEvent
     public void onServerStarted(ServerStartedEvent event) {
         this.currentServer = event.getServer();
+        this.manuallyDespawned = false;
         this.wsClient = new BridgeWsClient(config, this::sendHello, this::handleNodeMessage, LOGGER::info);
         this.wsClient.start();
-
-        // A wall-clock scheduler that hops back onto the server thread via
-        // MinecraftServer#execute works on both NeoForge 20.4 (TickEvent.Phase)
-        // and 21.x (ServerTickEvent.Post), whose tick event types are incompatible.
-        long periodMs = Math.max(10, config.syncIntervalTicks) * 50L;
-        this.stateScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
-            Thread t = new Thread(r, "mc-gemini-state-sync");
-            t.setDaemon(true);
-            return t;
-        });
-        this.stateScheduler.scheduleAtFixedRate(() -> {
-            MinecraftServer server = this.currentServer;
-            BridgeWsClient client = this.wsClient;
-            if (server == null || client == null || !client.isConnected()) {
-                return;
-            }
-            try {
-                server.execute(() -> {
-                    if (this.wsClient != client || !client.isConnected()) {
-                        return;
-                    }
-                    ServerPlayer player = server.getPlayerList().getPlayerByName(config.botUsername);
-                    if (player != null) {
-                        client.sendJson(ProtocolModels.stateUpdate(null, serializePlayer(player)));
-                    }
-                });
-            } catch (RuntimeException ignored) {
-                // Server is stopping; onServerStopping will dispose the scheduler.
-            }
-        }, periodMs, periodMs, TimeUnit.MILLISECONDS);
     }
 
     @SubscribeEvent
     public void onServerStopping(ServerStoppingEvent event) {
-        if (this.stateScheduler != null) {
-            this.stateScheduler.shutdownNow();
-            this.stateScheduler = null;
+        MinecraftServer server = this.currentServer;
+        if (server != null && this.virtualBot != null) {
+            GeminiBotPlayer.despawn(server, this.virtualBot);
+            this.virtualBot = null;
         }
+        this.activeGoal = null;
         if (this.wsClient != null) {
             this.wsClient.stop();
             this.wsClient = null;
@@ -94,11 +106,199 @@ public final class McGeminiNeoForgeBridge {
     }
 
     @SubscribeEvent
+    public void onPlayerLoggedIn(PlayerEvent.PlayerLoggedInEvent event) {
+        if (!(event.getEntity() instanceof ServerPlayer joined)) return;
+        if (joined == this.virtualBot) return;
+        // If a real human logs in using the exact same username, cleanly yield to them
+        if (joined.getName().getString().equalsIgnoreCase(config.botUsername) && this.virtualBot != null) {
+            MinecraftServer server = this.currentServer;
+            if (server != null) {
+                GeminiBotPlayer.despawn(server, this.virtualBot);
+                this.virtualBot = null;
+            }
+        }
+    }
+
+    @SubscribeEvent
     public void onServerChat(ServerChatEvent event) {
         if (wsClient == null || !wsClient.isConnected()) return;
         String sender = event.getPlayer().getName().getString();
         if (sender.equalsIgnoreCase(config.botUsername)) return;
         wsClient.sendJson(ProtocolModels.chatEvent(sender, event.getRawText(), false));
+    }
+
+    @SubscribeEvent
+    public void onServerTick(ServerTickEvent.Post event) {
+        MinecraftServer server = event.getServer();
+        if (this.currentServer == null) {
+            this.currentServer = server;
+        }
+        tickCounter++;
+
+        ServerPlayer player = getActivePlayer(server);
+        if (player instanceof GeminiBotPlayer bot && bot.isVirtualAlive()) {
+            tickBotBehaviors(server, bot);
+        }
+
+        int syncPeriod = Math.max(10, config.syncIntervalTicks);
+        if (tickCounter % syncPeriod == 0 && wsClient != null && wsClient.isConnected()) {
+            if (player != null) {
+                wsClient.sendJson(ProtocolModels.stateUpdate(null, serializePlayer(player)));
+            }
+        }
+    }
+
+    private ServerPlayer getActivePlayer(MinecraftServer server) {
+        if (this.virtualBot != null && this.virtualBot.isVirtualAlive()) {
+            return this.virtualBot;
+        }
+        return server.getPlayerList().getPlayerByName(config.botUsername);
+    }
+
+    private ServerPlayer ensureBotSpawned(MinecraftServer server) {
+        ServerPlayer existing = getActivePlayer(server);
+        if (existing != null) {
+            return existing;
+        }
+        this.manuallyDespawned = false;
+        LOGGER.info("[mc-gemini-bridge] Spawning virtual ServerPlayer '{}' into world...", config.botUsername);
+        this.virtualBot = GeminiBotPlayer.spawn(server, config.botUsername, deathMsg -> {
+            if (wsClient != null && wsClient.isConnected()) {
+                JsonObject ev = new JsonObject();
+                ev.addProperty("type", "event");
+                ev.addProperty("eventType", "death");
+                ev.addProperty("summary", deathMsg);
+                wsClient.sendJson(ev);
+            }
+        });
+        LOGGER.info(
+                "[mc-gemini-bridge] Virtual player '{}' joined at ({}, {}, {})",
+                this.virtualBot.getName().getString(),
+                Math.round(this.virtualBot.getX()),
+                Math.round(this.virtualBot.getY()),
+                Math.round(this.virtualBot.getZ())
+        );
+        if (wsClient != null && wsClient.isConnected()) {
+            wsClient.sendJson(ProtocolModels.stateUpdate(null, serializePlayer(this.virtualBot)));
+        }
+        return this.virtualBot;
+    }
+
+    private void tickBotBehaviors(MinecraftServer server, GeminiBotPlayer bot) {
+        // 1. Auto-eat when hungry
+        if (modeAutoEat && tickCounter % 20 == 0 && bot.getFoodData().getFoodLevel() <= 14) {
+            tryEatBestFood(bot);
+        }
+
+        // 2. Active timed goal (walk / mine / attack)
+        if (activeGoal != null) {
+            activeGoal.ticksElapsed++;
+            if (activeGoal.ticksElapsed > activeGoal.maxTicks) {
+                String reqId = activeGoal.requestId;
+                String name = activeGoal.name;
+                activeGoal = null;
+                sendActionResult(reqId, false, "Task '" + name + "' timed out.", null, "TIMEOUT");
+            } else {
+                tickActiveGoal(server, bot, activeGoal);
+            }
+            return;
+        }
+
+        // 3. Self-defense / Guard mode
+        if ((modeSelfDefense || modeGuardCenter != null) && tickCounter % 8 == 0) {
+            double radius = modeGuardCenter != null ? modeGuardRadius : 6.0;
+            Vec3 origin = modeGuardCenter != null ? modeGuardCenter : bot.position();
+            LivingEntity threat = findNearestHostile(bot.serverLevel(), origin, radius);
+            if (threat != null) {
+                double dist = bot.distanceTo(threat);
+                if (dist > 3.2) {
+                    bot.stepToward(threat.position(), 2.8, true);
+                } else {
+                    equipBestWeapon(bot);
+                    bot.lookAtPos(threat.getEyePosition());
+                    bot.swing(InteractionHand.MAIN_HAND, true);
+                    bot.attack(threat);
+                }
+                return;
+            }
+        }
+
+        // 4. Continuous Follow mode
+        if (modeFollowTarget != null) {
+            ServerPlayer target = findPlayerFuzzy(server, modeFollowTarget);
+            if (target != null && target != bot && target.level() == bot.level()) {
+                double dist = bot.distanceTo(target);
+                if (dist > modeFollowRange) {
+                    bot.stepToward(target.position(), modeFollowRange, dist > 6.5);
+                } else {
+                    bot.lookAtPos(target.getEyePosition());
+                }
+            }
+        }
+    }
+
+    private void tickActiveGoal(MinecraftServer server, GeminiBotPlayer bot, ActiveGoal goal) {
+        if ("go_to".equals(goal.kind)) {
+            Vec3 target = goal.targetPos;
+            if (goal.targetPlayerName != null) {
+                ServerPlayer tp = findPlayerFuzzy(server, goal.targetPlayerName);
+                if (tp == null) {
+                    activeGoal = null;
+                    sendActionResult(goal.requestId, false, "Player '" + goal.targetPlayerName + "' not found.", null, "NOT_FOUND");
+                    return;
+                }
+                target = tp.position();
+            }
+            boolean arrived = bot.stepToward(target, goal.stopRange, bot.position().distanceTo(target) > 5.0);
+            if (arrived) {
+                activeGoal = null;
+                sendActionResult(
+                        goal.requestId,
+                        true,
+                        String.format(Locale.ROOT, "Arrived at (%.1f, %.1f, %.1f).", bot.getX(), bot.getY(), bot.getZ()),
+                        null,
+                        null
+                );
+            }
+            return;
+        }
+
+        if ("mine".equals(goal.kind)) {
+            if (goal.targetBlockPos == null) {
+                BlockPos next = findNearestMatchingBlock(bot.serverLevel(), bot.blockPosition(), goal.blockFilter, 32);
+                if (next == null) {
+                    int mined = goal.completedCount;
+                    activeGoal = null;
+                    if (mined > 0) {
+                        sendActionResult(goal.requestId, true, "Mined " + mined + " block(s) matching '" + goal.blockFilter + "'.", null, null);
+                    } else {
+                        sendActionResult(goal.requestId, false, "No block matching '" + goal.blockFilter + "' found within 32m.", null, "BLOCK_NOT_FOUND");
+                    }
+                    return;
+                }
+                goal.targetBlockPos = next;
+            }
+
+            Vec3 center = Vec3.atCenterOf(goal.targetBlockPos);
+            double dist = bot.getEyePosition().distanceTo(center);
+            if (dist > 4.6) {
+                bot.stepToward(center, 3.8, dist > 7.0);
+                return;
+            }
+            bot.lookAtPos(center);
+            equipBestToolFor(bot, bot.serverLevel().getBlockState(goal.targetBlockPos));
+            bot.swing(InteractionHand.MAIN_HAND, true);
+            boolean broken = bot.gameMode.destroyBlock(goal.targetBlockPos);
+            if (broken) {
+                goal.completedCount++;
+            }
+            goal.targetBlockPos = null;
+            if (goal.completedCount >= goal.desiredCount) {
+                int mined = goal.completedCount;
+                activeGoal = null;
+                sendActionResult(goal.requestId, true, "Successfully mined " + mined + " block(s).", null, null);
+            }
+        }
     }
 
     private void sendHello() {
@@ -115,8 +315,21 @@ public final class McGeminiNeoForgeBridge {
                 SharedConstants.getCurrentVersion().getName(),
                 config.botUsername,
                 mods,
-                new String[0]
+                new String[]{
+                        "mc_chat", "mc_whisper", "mc_run_command", "mc_find_blocks", "mc_scan_blocks",
+                        "mc_nearby_entities", "mc_go_to", "mc_go_to_player", "mc_follow", "mc_follow_player",
+                        "mc_mine", "mc_collect_block", "mc_place_block", "mc_attack", "mc_combat",
+                        "mc_equip", "mc_equip_best_gear", "mc_eat", "mc_drop", "mc_look_at",
+                        "mc_jump", "mc_sneak", "mc_sleep", "mc_go_to_surface", "mc_get_inventory",
+                        "mc_set_mode", "mc_stop"
+                }
         ));
+    }
+
+    private void sendActionResult(String requestId, boolean ok, String message, JsonObject data, String errorCode) {
+        if (wsClient != null && wsClient.isConnected() && requestId != null) {
+            wsClient.sendJson(ProtocolModels.actionResult(requestId, ok, message, data, errorCode));
+        }
     }
 
     private JsonObject serializePlayer(ServerPlayer player) {
@@ -125,7 +338,14 @@ public final class McGeminiNeoForgeBridge {
         state.addProperty("username", player.getName().getString());
         state.addProperty("health", Math.round(player.getHealth() * 10.0) / 10.0);
         state.addProperty("food", player.getFoodData().getFoodLevel());
+        state.addProperty("saturation", Math.round(player.getFoodData().getSaturationLevel() * 10.0) / 10.0);
+        state.addProperty("experienceLevel", player.experienceLevel);
+        state.addProperty("gameMode", player.gameMode.getGameModeForPlayer().getName());
         state.addProperty("dimension", player.level().dimension().location().toString());
+        state.addProperty("yaw", Math.round(player.getYRot() * 10.0) / 10.0);
+        state.addProperty("pitch", Math.round(player.getXRot() * 10.0) / 10.0);
+        state.addProperty("onGround", player.onGround());
+        state.addProperty("isSleeping", player.isSleeping());
 
         long timeOfDay = player.level().getDayTime() % 24000L;
         state.addProperty("timeOfDay", timeOfDay);
@@ -142,6 +362,14 @@ public final class McGeminiNeoForgeBridge {
         if (!held.isEmpty()) {
             state.addProperty("heldItem", BuiltInRegistries.ITEM.getKey(held.getItem()).toString());
         }
+
+        JsonObject armor = new JsonObject();
+        armor.addProperty("head", itemKeyOrNull(player.getItemBySlot(EquipmentSlot.HEAD)));
+        armor.addProperty("torso", itemKeyOrNull(player.getItemBySlot(EquipmentSlot.CHEST)));
+        armor.addProperty("legs", itemKeyOrNull(player.getItemBySlot(EquipmentSlot.LEGS)));
+        armor.addProperty("feet", itemKeyOrNull(player.getItemBySlot(EquipmentSlot.FEET)));
+        armor.addProperty("offhand", itemKeyOrNull(player.getItemBySlot(EquipmentSlot.OFFHAND)));
+        state.add("armor", armor);
 
         JsonArray inv = new JsonArray();
         int emptySlots = 0;
@@ -160,7 +388,74 @@ public final class McGeminiNeoForgeBridge {
         }
         state.add("inventory", inv);
         state.addProperty("emptySlots", emptySlots);
+
+        // Nearby players, hostiles, and entities (powers 32m radar & AI awareness)
+        JsonArray nearbyPlayers = new JsonArray();
+        JsonArray nearbyHostiles = new JsonArray();
+        JsonArray nearbyEntities = new JsonArray();
+        ServerLevel level = player.serverLevel();
+        AABB box = player.getBoundingBox().inflate(32.0);
+        List<Entity> found = level.getEntities(player, box, Entity::isAlive);
+        found.sort(Comparator.comparingDouble(e -> e.distanceToSqr(player)));
+
+        for (Entity e : found) {
+            double dist = Math.round(e.distanceTo(player) * 10.0) / 10.0;
+            JsonObject eo = new JsonObject();
+            eo.addProperty("name", e instanceof ServerPlayer sp ? sp.getName().getString() : BuiltInRegistries.ENTITY_TYPE.getKey(e.getType()).getPath());
+            eo.addProperty("type", BuiltInRegistries.ENTITY_TYPE.getKey(e.getType()).toString());
+            eo.addProperty("distance", dist);
+            JsonObject ep = new JsonObject();
+            ep.addProperty("x", Math.round(e.getX() * 10.0) / 10.0);
+            ep.addProperty("y", Math.round(e.getY() * 10.0) / 10.0);
+            ep.addProperty("z", Math.round(e.getZ() * 10.0) / 10.0);
+            eo.add("position", ep);
+
+            if (e instanceof ServerPlayer) {
+                nearbyPlayers.add(eo);
+            } else if (e instanceof Enemy && nearbyHostiles.size() < 16) {
+                nearbyHostiles.add(eo);
+            }
+            if (nearbyEntities.size() < 20) {
+                nearbyEntities.add(eo);
+            }
+        }
+        state.add("nearbyPlayers", nearbyPlayers);
+        state.add("nearbyHostiles", nearbyHostiles);
+        state.add("nearbyEntities", nearbyEntities);
+
+        // Modes & active task
+        JsonObject modes = new JsonObject();
+        modes.addProperty("self_defense", modeSelfDefense);
+        modes.addProperty("auto_eat", modeAutoEat);
+        modes.addProperty("auto_armor", true);
+        modes.addProperty("cowardice", false);
+        if (modeFollowTarget != null) {
+            modes.addProperty("followTarget", modeFollowTarget);
+        }
+        if (modeGuardCenter != null) {
+            JsonObject gp = new JsonObject();
+            gp.addProperty("x", Math.round(modeGuardCenter.x));
+            gp.addProperty("y", Math.round(modeGuardCenter.y));
+            gp.addProperty("z", Math.round(modeGuardCenter.z));
+            modes.add("guardPosition", gp);
+            modes.addProperty("guardRadius", modeGuardRadius);
+        }
+        state.add("modes", modes);
+
+        if (activeGoal != null) {
+            JsonObject task = new JsonObject();
+            task.addProperty("name", activeGoal.name);
+            task.addProperty("status", "running");
+            task.addProperty("detail", activeGoal.detail);
+            task.addProperty("startedAt", activeGoal.startedAtMs);
+            state.add("activeTask", task);
+        }
         return state;
+    }
+
+    private static String itemKeyOrNull(ItemStack stack) {
+        if (stack == null || stack.isEmpty()) return null;
+        return BuiltInRegistries.ITEM.getKey(stack.getItem()).toString();
     }
 
     private void handleNodeMessage(JsonObject msg) {
@@ -168,10 +463,37 @@ public final class McGeminiNeoForgeBridge {
         if (server == null || !msg.has("type")) return;
         String type = msg.get("type").getAsString();
 
+        if ("welcome".equals(type) || "spawn_bot".equals(type)) {
+            server.execute(() -> {
+                if (!this.manuallyDespawned || "spawn_bot".equals(type)) {
+                    ensureBotSpawned(server);
+                }
+            });
+            return;
+        }
+
+        if ("despawn_bot".equals(type)) {
+            server.execute(() -> {
+                this.manuallyDespawned = true;
+                this.activeGoal = null;
+                this.modeFollowTarget = null;
+                this.modeGuardCenter = null;
+                if (this.virtualBot != null) {
+                    LOGGER.info("[mc-gemini-bridge] Despawning virtual player '{}' by daemon request.", config.botUsername);
+                    GeminiBotPlayer.despawn(server, this.virtualBot);
+                    this.virtualBot = null;
+                }
+            });
+            return;
+        }
+
         if ("get_state".equals(type)) {
             String requestId = msg.has("requestId") ? msg.get("requestId").getAsString() : null;
             server.execute(() -> {
-                ServerPlayer player = server.getPlayerList().getPlayerByName(config.botUsername);
+                ServerPlayer player = getActivePlayer(server);
+                if (player == null && !this.manuallyDespawned) {
+                    player = ensureBotSpawned(server);
+                }
                 wsClient.sendJson(ProtocolModels.stateUpdate(
                         requestId,
                         player != null ? serializePlayer(player) : new JsonObject()
@@ -187,36 +509,568 @@ public final class McGeminiNeoForgeBridge {
                 ? msg.getAsJsonObject("args")
                 : new JsonObject();
 
-        server.execute(() -> {
-            ServerPlayer player = server.getPlayerList().getPlayerByName(config.botUsername);
-            if (player == null) {
-                wsClient.sendJson(ProtocolModels.actionResult(
-                        requestId, false, "Player " + config.botUsername + " is offline.", null, "PLAYER_OFFLINE"
-                ));
-                return;
-            }
-            if ("mc_chat".equals(tool)) {
-                String text = args.has("message") ? args.get("message").getAsString() : "";
-                server.getPlayerList().broadcastSystemMessage(
-                        Component.literal("<" + player.getName().getString() + "> " + text),
-                        false
-                );
-                wsClient.sendJson(ProtocolModels.actionResult(requestId, true, "Sent chat message.", null, null));
-            } else if ("mc_run_command".equals(tool)) {
-                String cmd = args.has("command") ? args.get("command").getAsString().replaceFirst("^/", "") : "";
-                server.getCommands().performPrefixedCommand(player.createCommandSourceStack(), cmd);
-                wsClient.sendJson(ProtocolModels.actionResult(requestId, true, "Executed /" + cmd, null, null));
-            } else if ("mc_stop".equals(tool)) {
-                wsClient.sendJson(ProtocolModels.actionResult(requestId, true, "Stopped.", null, null));
-            } else {
-                wsClient.sendJson(ProtocolModels.actionResult(
+        server.execute(() -> executeToolOnServerThread(server, requestId, tool, args));
+    }
+
+    private void executeToolOnServerThread(
+            MinecraftServer server,
+            String requestId,
+            String tool,
+            JsonObject args
+    ) {
+        ServerPlayer resolved = getActivePlayer(server);
+        if (resolved == null && !this.manuallyDespawned) {
+            resolved = ensureBotSpawned(server);
+        }
+        if (resolved == null) {
+            sendActionResult(requestId, false, "Player " + config.botUsername + " is offline.", null, "PLAYER_OFFLINE");
+            return;
+        }
+        final ServerPlayer player = resolved;
+
+        try {
+            switch (tool) {
+                case "mc_chat" -> {
+                    String text = getStr(args, "message", "");
+                    server.getPlayerList().broadcastSystemMessage(
+                            Component.literal("<" + player.getName().getString() + "> " + text),
+                            false
+                    );
+                    sendActionResult(requestId, true, "Sent chat: " + text, null, null);
+                }
+                case "mc_whisper" -> {
+                    String targetName = getStr(args, "username", "");
+                    String text = getStr(args, "message", "");
+                    ServerPlayer target = findPlayerFuzzy(server, targetName);
+                    if (target == null) {
+                        sendActionResult(requestId, false, "Player '" + targetName + "' is not online.", null, "NOT_FOUND");
+                        return;
+                    }
+                    target.sendSystemMessage(Component.literal(player.getName().getString() + " whispers to you: " + text));
+                    sendActionResult(requestId, true, "Whispered to " + target.getName().getString(), null, null);
+                }
+                case "mc_run_command" -> {
+                    String cmd = getStr(args, "command", "").replaceFirst("^/", "");
+                    server.getCommands().performPrefixedCommand(player.createCommandSourceStack(), cmd);
+                    sendActionResult(requestId, true, "Executed /" + cmd, null, null);
+                }
+                case "mc_stop" -> {
+                    this.activeGoal = null;
+                    this.modeFollowTarget = null;
+                    this.modeGuardCenter = null;
+                    sendActionResult(requestId, true, "Stopped all active movement and autonomous tasks.", null, null);
+                }
+                case "mc_jump" -> {
+                    if (player.onGround()) {
+                        player.jumpFromGround();
+                    }
+                    sendActionResult(requestId, true, "Jumped!", null, null);
+                }
+                case "mc_sneak" -> {
+                    boolean sneak = !args.has("enabled") || args.get("enabled").getAsBoolean();
+                    player.setShiftKeyDown(sneak);
+                    sendActionResult(requestId, true, sneak ? "Started sneaking." : "Stopped sneaking.", null, null);
+                }
+                case "mc_look_at" -> {
+                    if (args.has("username") || args.has("player")) {
+                        String pName = getStr(args, "username", getStr(args, "player", ""));
+                        ServerPlayer tp = findPlayerFuzzy(server, pName);
+                        if (tp == null) {
+                            sendActionResult(requestId, false, "Player '" + pName + "' not found.", null, "NOT_FOUND");
+                            return;
+                        }
+                        if (player instanceof GeminiBotPlayer bot) bot.lookAtPos(tp.getEyePosition());
+                        sendActionResult(requestId, true, "Looking at " + tp.getName().getString(), null, null);
+                    } else {
+                        double x = getNum(args, "x", player.getX());
+                        double y = getNum(args, "y", player.getEyeY());
+                        double z = getNum(args, "z", player.getZ());
+                        if (player instanceof GeminiBotPlayer bot) bot.lookAtPos(new Vec3(x, y, z));
+                        sendActionResult(requestId, true, String.format(Locale.ROOT, "Looking at (%.1f, %.1f, %.1f).", x, y, z), null, null);
+                    }
+                }
+                case "mc_find_blocks" -> {
+                    String filter = getStr(args, "blockName", getStr(args, "name", "")).toLowerCase(Locale.ROOT);
+                    int maxDist = (int) Math.max(1, Math.min(48, getNum(args, "maxDistance", 32)));
+                    int maxCount = (int) Math.max(1, Math.min(32, getNum(args, "maxCount", 10)));
+                    List<BlockPos> matches = findMatchingBlocks(player.serverLevel(), player.blockPosition(), filter, maxDist, maxCount);
+                    JsonArray arr = new JsonArray();
+                    for (BlockPos bp : matches) {
+                        JsonObject b = new JsonObject();
+                        b.addProperty("name", BuiltInRegistries.BLOCK.getKey(player.serverLevel().getBlockState(bp).getBlock()).toString());
+                        b.addProperty("x", bp.getX());
+                        b.addProperty("y", bp.getY());
+                        b.addProperty("z", bp.getZ());
+                        b.addProperty("distance", Math.round(Math.sqrt(bp.distSqr(player.blockPosition())) * 10.0) / 10.0);
+                        arr.add(b);
+                    }
+                    JsonObject data = new JsonObject();
+                    data.add("blocks", arr);
+                    String msgOut = matches.isEmpty()
+                            ? "No blocks matching '" + filter + "' found within " + maxDist + "m."
+                            : "Found " + matches.size() + " block(s) matching '" + filter + "'. Nearest at ("
+                              + matches.get(0).getX() + ", " + matches.get(0).getY() + ", " + matches.get(0).getZ() + ").";
+                    sendActionResult(requestId, true, msgOut, data, null);
+                }
+                case "mc_scan_blocks" -> {
+                    int radius = (int) Math.max(2, Math.min(16, getNum(args, "radius", 8)));
+                    Map<String, Integer> counts = new HashMap<>();
+                    BlockPos origin = player.blockPosition();
+                    ServerLevel level = player.serverLevel();
+                    for (int dx = -radius; dx <= radius; dx++) {
+                        for (int dy = -Math.min(radius, 6); dy <= Math.min(radius, 6); dy++) {
+                            for (int dz = -radius; dz <= radius; dz++) {
+                                BlockState st = level.getBlockState(origin.offset(dx, dy, dz));
+                                if (st.isAir()) continue;
+                                String id = BuiltInRegistries.BLOCK.getKey(st.getBlock()).toString();
+                                counts.merge(id, 1, Integer::sum);
+                            }
+                        }
+                    }
+                    JsonObject summary = new JsonObject();
+                    counts.entrySet().stream()
+                            .sorted((a, b) -> Integer.compare(b.getValue(), a.getValue()))
+                            .limit(24)
+                            .forEach(e -> summary.addProperty(e.getKey(), e.getValue()));
+                    JsonObject data = new JsonObject();
+                    data.add("blocks", summary);
+                    sendActionResult(requestId, true, "Scanned " + counts.size() + " distinct block types within " + radius + "m.", data, null);
+                }
+                case "mc_nearby_entities", "mc_find_entities" -> {
+                    double radius = Math.max(2, Math.min(48, getNum(args, "radius", getNum(args, "maxDistance", 24))));
+                    String filter = getStr(args, "name", getStr(args, "type", "")).toLowerCase(Locale.ROOT);
+                    List<Entity> list = player.serverLevel().getEntities(player, player.getBoundingBox().inflate(radius), Entity::isAlive);
+                    list.sort(Comparator.comparingDouble(e -> e.distanceToSqr(player)));
+                    JsonArray arr = new JsonArray();
+                    for (Entity e : list) {
+                        String id = BuiltInRegistries.ENTITY_TYPE.getKey(e.getType()).toString();
+                        String nm = e instanceof ServerPlayer sp ? sp.getName().getString() : id;
+                        if (!filter.isEmpty() && !nm.toLowerCase(Locale.ROOT).contains(filter) && !id.toLowerCase(Locale.ROOT).contains(filter)) {
+                            continue;
+                        }
+                        JsonObject o = new JsonObject();
+                        o.addProperty("name", nm);
+                        o.addProperty("type", id);
+                        o.addProperty("distance", Math.round(e.distanceTo(player) * 10.0) / 10.0);
+                        o.addProperty("x", Math.round(e.getX() * 10.0) / 10.0);
+                        o.addProperty("y", Math.round(e.getY() * 10.0) / 10.0);
+                        o.addProperty("z", Math.round(e.getZ() * 10.0) / 10.0);
+                        arr.add(o);
+                        if (arr.size() >= 25) break;
+                    }
+                    JsonObject data = new JsonObject();
+                    data.add("entities", arr);
+                    sendActionResult(requestId, true, "Found " + arr.size() + " nearby entity(ies) within " + (int) radius + "m.", data, null);
+                }
+                case "mc_go_to" -> {
+                    double x = getNum(args, "x", player.getX());
+                    double y = getNum(args, "y", player.getY());
+                    double z = getNum(args, "z", player.getZ());
+                    double range = Math.max(1.0, getNum(args, "range", 2.0));
+                    this.activeGoal = ActiveGoal.goTo(requestId, new Vec3(x, y, z), range);
+                }
+                case "mc_go_to_player" -> {
+                    String targetName = getStr(args, "username", getStr(args, "player", ""));
+                    double range = Math.max(1.5, getNum(args, "range", 2.5));
+                    this.activeGoal = ActiveGoal.goToPlayer(requestId, targetName, range);
+                }
+                case "mc_follow", "mc_follow_player" -> {
+                    String targetName = getStr(args, "username", getStr(args, "player", ""));
+                    double range = Math.max(1.5, getNum(args, "distance", getNum(args, "range", 3.0)));
+                    ServerPlayer target = findPlayerFuzzy(server, targetName);
+                    if (target == null) {
+                        sendActionResult(requestId, false, "Player '" + targetName + "' is not online.", null, "NOT_FOUND");
+                        return;
+                    }
+                    this.activeGoal = null;
+                    this.modeFollowTarget = target.getName().getString();
+                    this.modeFollowRange = range;
+                    sendActionResult(requestId, true, "Now following " + this.modeFollowTarget + " (distance=" + range + "m).", null, null);
+                }
+                case "mc_mine", "mc_collect_block" -> {
+                    if (args.has("x") && args.has("y") && args.has("z")) {
+                        BlockPos bp = new BlockPos((int) Math.floor(getNum(args, "x", 0)), (int) Math.floor(getNum(args, "y", 0)), (int) Math.floor(getNum(args, "z", 0)));
+                        this.activeGoal = ActiveGoal.minePos(requestId, bp);
+                    } else {
+                        String filter = getStr(args, "blockName", getStr(args, "name", "log")).toLowerCase(Locale.ROOT);
+                        int count = (int) Math.max(1, Math.min(16, getNum(args, "count", 1)));
+                        this.activeGoal = ActiveGoal.mineType(requestId, filter, count);
+                    }
+                }
+                case "mc_place_block" -> {
+                    String itemFilter = getStr(args, "blockName", getStr(args, "itemName", "")).toLowerCase(Locale.ROOT);
+                    int x = (int) Math.floor(getNum(args, "x", player.getX()));
+                    int y = (int) Math.floor(getNum(args, "y", player.getY()));
+                    int z = (int) Math.floor(getNum(args, "z", player.getZ()));
+                    BlockPos pos = new BlockPos(x, y, z);
+                    int slot = findInventorySlot(player.getInventory(), itemFilter, true);
+                    if (slot < 0) {
+                        sendActionResult(requestId, false, "No placeable block matching '" + itemFilter + "' in inventory.", null, "ITEM_NOT_FOUND");
+                        return;
+                    }
+                    ItemStack stack = player.getInventory().getItem(slot);
+                    if (stack.getItem() instanceof BlockItem blockItem) {
+                        if (player instanceof GeminiBotPlayer bot) bot.lookAtPos(Vec3.atCenterOf(pos));
+                        player.serverLevel().setBlock(pos, blockItem.getBlock().defaultBlockState(), 3);
+                        stack.shrink(1);
+                        player.swing(InteractionHand.MAIN_HAND, true);
+                        sendActionResult(requestId, true, "Placed " + BuiltInRegistries.ITEM.getKey(blockItem) + " at (" + x + ", " + y + ", " + z + ").", null, null);
+                    } else {
+                        sendActionResult(requestId, false, "Selected item is not a block.", null, "NOT_A_BLOCK");
+                    }
+                }
+                case "mc_attack", "mc_combat" -> {
+                    String targetName = getStr(args, "target", getStr(args, "name", "")).toLowerCase(Locale.ROOT);
+                    double radius = Math.max(2, Math.min(16, getNum(args, "radius", 8)));
+                    List<LivingEntity> candidates = player.serverLevel().getEntitiesOfClass(
+                            LivingEntity.class,
+                            player.getBoundingBox().inflate(radius),
+                            e -> e != player && e.isAlive()
+                    );
+                    candidates.sort(Comparator.comparingDouble(e -> e.distanceToSqr(player)));
+                    LivingEntity target = null;
+                    for (LivingEntity e : candidates) {
+                        String id = BuiltInRegistries.ENTITY_TYPE.getKey(e.getType()).toString().toLowerCase(Locale.ROOT);
+                        String nm = e.getName().getString().toLowerCase(Locale.ROOT);
+                        if (targetName.isEmpty() ? (e instanceof Enemy) : (id.contains(targetName) || nm.contains(targetName))) {
+                            target = e;
+                            break;
+                        }
+                    }
+                    if (target == null) {
+                        sendActionResult(requestId, false, "No matching target found within " + (int) radius + "m.", null, "NOT_FOUND");
+                        return;
+                    }
+                    equipBestWeapon(player);
+                    if (player instanceof GeminiBotPlayer bot) bot.lookAtPos(target.getEyePosition());
+                    player.swing(InteractionHand.MAIN_HAND, true);
+                    player.attack(target);
+                    sendActionResult(requestId, true, "Attacked " + target.getName().getString() + " (hp=" + Math.round(target.getHealth()) + ").", null, null);
+                }
+                case "mc_eat" -> {
+                    String ate = tryEatBestFood(player);
+                    if (ate != null) {
+                        sendActionResult(requestId, true, "Ate " + ate + " (food=" + player.getFoodData().getFoodLevel() + "/20).", null, null);
+                    } else {
+                        sendActionResult(requestId, false, "No edible food found in inventory.", null, "ITEM_NOT_FOUND");
+                    }
+                }
+                case "mc_equip" -> {
+                    String itemFilter = getStr(args, "itemName", getStr(args, "name", "")).toLowerCase(Locale.ROOT);
+                    int slot = findInventorySlot(player.getInventory(), itemFilter, false);
+                    if (slot < 0) {
+                        sendActionResult(requestId, false, "Item '" + itemFilter + "' not found in inventory.", null, "ITEM_NOT_FOUND");
+                        return;
+                    }
+                    swapToMainHand(player, slot);
+                    sendActionResult(requestId, true, "Equipped " + BuiltInRegistries.ITEM.getKey(player.getMainHandItem().getItem()), null, null);
+                }
+                case "mc_equip_best_gear" -> {
+                    int equipped = equipBestArmorAndWeapon(player);
+                    sendActionResult(requestId, true, "Equipped best available gear (" + equipped + " item(s) updated).", null, null);
+                }
+                case "mc_drop", "mc_toss" -> {
+                    String itemFilter = getStr(args, "itemName", getStr(args, "name", "")).toLowerCase(Locale.ROOT);
+                    int count = (int) Math.max(1, getNum(args, "count", 1));
+                    int slot = findInventorySlot(player.getInventory(), itemFilter, false);
+                    if (slot < 0) {
+                        sendActionResult(requestId, false, "Item '" + itemFilter + "' not found in inventory.", null, "ITEM_NOT_FOUND");
+                        return;
+                    }
+                    ItemStack stack = player.getInventory().getItem(slot);
+                    ItemStack dropped = stack.split(Math.min(count, stack.getCount()));
+                    player.drop(dropped, false, true);
+                    sendActionResult(requestId, true, "Dropped " + dropped.getCount() + "x " + BuiltInRegistries.ITEM.getKey(dropped.getItem()), null, null);
+                }
+                case "mc_get_inventory" -> {
+                    JsonObject state = serializePlayer(player);
+                    sendActionResult(requestId, true, "Inventory contains " + state.getAsJsonArray("inventory").size() + " stack(s).", state, null);
+                }
+                case "mc_go_to_surface" -> {
+                    ServerLevel level = player.serverLevel();
+                    BlockPos cur = player.blockPosition();
+                    int surfaceY = level.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING, cur.getX(), cur.getZ());
+                    this.activeGoal = ActiveGoal.goTo(requestId, new Vec3(cur.getX() + 0.5, surfaceY, cur.getZ() + 0.5), 2.5);
+                }
+                case "mc_sleep" -> {
+                    BlockPos bedPos = findNearestBed(player.serverLevel(), player.blockPosition(), 16);
+                    if (bedPos == null) {
+                        sendActionResult(requestId, false, "No bed found within 16m.", null, "BLOCK_NOT_FOUND");
+                        return;
+                    }
+                    player.startSleepInBed(bedPos);
+                    sendActionResult(requestId, true, "Attempted to sleep in bed at (" + bedPos.getX() + ", " + bedPos.getY() + ", " + bedPos.getZ() + ").", null, null);
+                }
+                case "mc_set_mode" -> {
+                    String mode = getStr(args, "mode", "");
+                    boolean enabled = !args.has("enabled") || args.get("enabled").getAsBoolean();
+                    switch (mode) {
+                        case "auto_eat" -> this.modeAutoEat = enabled;
+                        case "self_defense" -> this.modeSelfDefense = enabled;
+                        case "guard" -> {
+                            this.modeGuardCenter = enabled ? player.position() : null;
+                            this.modeGuardRadius = Math.max(4.0, getNum(args, "guardRadius", 12.0));
+                        }
+                        case "follow" -> {
+                            this.modeFollowTarget = enabled ? getStr(args, "target", this.modeFollowTarget) : null;
+                        }
+                        default -> {
+                            // accept other modes gracefully
+                        }
+                    }
+                    sendActionResult(requestId, true, "Mode '" + mode + "' set to " + enabled + ".", null, null);
+                }
+                default -> sendActionResult(
                         requestId,
                         false,
-                        "Extend handleNodeMessage in McGeminiNeoForgeBridge for tool: " + tool,
+                        "Tool '" + tool + "' is not yet implemented in NeoForge ModBridge (supported: movement, mining, placing, combat, chat, scan, find_blocks, inventory, equip, eat, follow, guard).",
                         null,
                         "NOT_IMPLEMENTED"
-                ));
+                );
             }
-        });
+        } catch (Exception e) {
+            LOGGER.warn("[mc-gemini-bridge] Tool {} error: {}", tool, e.getMessage());
+            sendActionResult(requestId, false, "Tool " + tool + " failed: " + e.getMessage(), null, "EXECUTION_ERROR");
+        }
+    }
+
+    // ==================== World & Inventory Helpers ====================
+
+    private static String getStr(JsonObject o, String key, String fallback) {
+        return o.has(key) && !o.get(key).isJsonNull() ? o.get(key).getAsString() : fallback;
+    }
+
+    private static double getNum(JsonObject o, String key, double fallback) {
+        if (!o.has(key) || o.get(key).isJsonNull()) return fallback;
+        try {
+            return o.get(key).getAsDouble();
+        } catch (Exception e) {
+            return fallback;
+        }
+    }
+
+    private static ServerPlayer findPlayerFuzzy(MinecraftServer server, String rawName) {
+        if (rawName == null || rawName.isEmpty()) return null;
+        String norm = rawName.trim().toLowerCase(Locale.ROOT);
+        String stripped = norm.startsWith(".") ? norm.substring(1) : norm;
+        for (ServerPlayer sp : server.getPlayerList().getPlayers()) {
+            String n = sp.getName().getString().toLowerCase(Locale.ROOT);
+            String ns = n.startsWith(".") ? n.substring(1) : n;
+            if (n.equals(norm) || ns.equals(stripped)) {
+                return sp;
+            }
+        }
+        return null;
+    }
+
+    private static LivingEntity findNearestHostile(ServerLevel level, Vec3 center, double radius) {
+        AABB box = new AABB(center.x - radius, center.y - 6, center.z - radius, center.x + radius, center.y + 6, center.z + radius);
+        List<LivingEntity> list = level.getEntitiesOfClass(LivingEntity.class, box, e -> e instanceof Enemy && e.isAlive());
+        list.sort(Comparator.comparingDouble(e -> e.distanceToSqr(center)));
+        return list.isEmpty() ? null : list.get(0);
+    }
+
+    private static List<BlockPos> findMatchingBlocks(ServerLevel level, BlockPos origin, String filter, int maxDist, int maxCount) {
+        List<BlockPos> results = new ArrayList<>();
+        int dyRange = Math.min(maxDist, 16);
+        for (int r = 1; r <= maxDist && results.size() < maxCount * 2; r++) {
+            for (int dx = -r; dx <= r; dx++) {
+                for (int dz = -r; dz <= r; dz++) {
+                    if (Math.abs(dx) != r && Math.abs(dz) != r) continue;
+                    for (int dy = -dyRange; dy <= dyRange; dy++) {
+                        BlockPos bp = origin.offset(dx, dy, dz);
+                        BlockState st = level.getBlockState(bp);
+                        if (st.isAir()) continue;
+                        ResourceLocation key = BuiltInRegistries.BLOCK.getKey(st.getBlock());
+                        String full = key.toString().toLowerCase(Locale.ROOT);
+                        if (filter.isEmpty() || full.contains(filter)) {
+                            results.add(bp.immutable());
+                        }
+                    }
+                }
+            }
+        }
+        results.sort(Comparator.comparingDouble(bp -> bp.distSqr(origin)));
+        return results.size() > maxCount ? results.subList(0, maxCount) : results;
+    }
+
+    private static BlockPos findNearestMatchingBlock(ServerLevel level, BlockPos origin, String filter, int maxDist) {
+        List<BlockPos> list = findMatchingBlocks(level, origin, filter, maxDist, 1);
+        return list.isEmpty() ? null : list.get(0);
+    }
+
+    private static BlockPos findNearestBed(ServerLevel level, BlockPos origin, int maxDist) {
+        for (int r = 1; r <= maxDist; r++) {
+            for (int dx = -r; dx <= r; dx++) {
+                for (int dz = -r; dz <= r; dz++) {
+                    for (int dy = -4; dy <= 4; dy++) {
+                        BlockPos bp = origin.offset(dx, dy, dz);
+                        if (level.getBlockState(bp).getBlock() instanceof BedBlock) {
+                            return bp.immutable();
+                        }
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private static int findInventorySlot(Inventory inv, String filter, boolean blocksOnly) {
+        for (int i = 0; i < inv.items.size(); i++) {
+            ItemStack st = inv.items.get(i);
+            if (st.isEmpty()) continue;
+            if (blocksOnly && !(st.getItem() instanceof BlockItem)) continue;
+            String key = BuiltInRegistries.ITEM.getKey(st.getItem()).toString().toLowerCase(Locale.ROOT);
+            if (filter.isEmpty() || key.contains(filter)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static void swapToMainHand(ServerPlayer player, int slot) {
+        Inventory inv = player.getInventory();
+        if (slot < 9) {
+            inv.selected = slot;
+        } else {
+            ItemStack cur = inv.getItem(inv.selected);
+            ItemStack target = inv.getItem(slot);
+            inv.setItem(inv.selected, target);
+            inv.setItem(slot, cur);
+        }
+    }
+
+    private static void equipBestToolFor(ServerPlayer player, BlockState state) {
+        Inventory inv = player.getInventory();
+        int bestSlot = inv.selected;
+        float bestSpeed = inv.getItem(bestSlot).getDestroySpeed(state);
+        for (int i = 0; i < inv.items.size(); i++) {
+            ItemStack st = inv.items.get(i);
+            if (st.isEmpty()) continue;
+            float spd = st.getDestroySpeed(state);
+            if (spd > bestSpeed) {
+                bestSpeed = spd;
+                bestSlot = i;
+            }
+        }
+        if (bestSlot != inv.selected) {
+            swapToMainHand(player, bestSlot);
+        }
+    }
+
+    private static void equipBestWeapon(ServerPlayer player) {
+        Inventory inv = player.getInventory();
+        int bestSlot = -1;
+        int bestScore = 0;
+        for (int i = 0; i < inv.items.size(); i++) {
+            ItemStack st = inv.items.get(i);
+            if (st.isEmpty()) continue;
+            int score = st.getItem() instanceof SwordItem ? 10 : (st.getItem() instanceof TieredItem ? 5 : 0);
+            if (score > bestScore) {
+                bestScore = score;
+                bestSlot = i;
+            }
+        }
+        if (bestSlot >= 0) {
+            swapToMainHand(player, bestSlot);
+        }
+    }
+
+    private static int equipBestArmorAndWeapon(ServerPlayer player) {
+        int changed = 0;
+        Inventory inv = player.getInventory();
+        for (int i = 0; i < inv.items.size(); i++) {
+            ItemStack st = inv.items.get(i);
+            if (st.getItem() instanceof ArmorItem armor) {
+                EquipmentSlot slot = armor.getEquipmentSlot();
+                ItemStack cur = player.getItemBySlot(slot);
+                int curDef = cur.getItem() instanceof ArmorItem ca ? ca.getDefense() : -1;
+                if (armor.getDefense() > curDef) {
+                    player.setItemSlot(slot, st.copy());
+                    inv.setItem(i, cur);
+                    changed++;
+                }
+            }
+        }
+        equipBestWeapon(player);
+        return changed;
+    }
+
+    private static String tryEatBestFood(ServerPlayer player) {
+        Inventory inv = player.getInventory();
+        int bestSlot = -1;
+        int bestNut = -1;
+        for (int i = 0; i < inv.items.size(); i++) {
+            ItemStack st = inv.items.get(i);
+            if (st.isEmpty()) continue;
+            FoodProperties food = st.get(DataComponents.FOOD);
+            if (food != null && food.nutrition() > bestNut) {
+                bestNut = food.nutrition();
+                bestSlot = i;
+            }
+        }
+        if (bestSlot < 0) return null;
+        ItemStack stack = inv.getItem(bestSlot);
+        FoodProperties food = stack.get(DataComponents.FOOD);
+        if (food == null) return null;
+        String name = BuiltInRegistries.ITEM.getKey(stack.getItem()).toString();
+        player.getFoodData().eat(food);
+        stack.shrink(1);
+        return name;
+    }
+
+    private static final class ActiveGoal {
+        final String requestId;
+        final String kind;
+        final String name;
+        final String detail;
+        final long startedAtMs = System.currentTimeMillis();
+        final int maxTicks;
+        int ticksElapsed = 0;
+
+        Vec3 targetPos;
+        String targetPlayerName;
+        double stopRange = 2.0;
+        String blockFilter;
+        BlockPos targetBlockPos;
+        int desiredCount = 1;
+        int completedCount = 0;
+
+        private ActiveGoal(String requestId, String kind, String name, String detail, int maxTicks) {
+            this.requestId = requestId;
+            this.kind = kind;
+            this.name = name;
+            this.detail = detail;
+            this.maxTicks = maxTicks;
+        }
+
+        static ActiveGoal goTo(String reqId, Vec3 target, double range) {
+            ActiveGoal g = new ActiveGoal(reqId, "go_to", "mc_go_to",
+                    String.format(Locale.ROOT, "Walking to (%.0f, %.0f, %.0f)", target.x, target.y, target.z), 400);
+            g.targetPos = target;
+            g.stopRange = range;
+            return g;
+        }
+
+        static ActiveGoal goToPlayer(String reqId, String playerName, double range) {
+            ActiveGoal g = new ActiveGoal(reqId, "go_to", "mc_go_to_player", "Walking to " + playerName, 400);
+            g.targetPlayerName = playerName;
+            g.stopRange = range;
+            return g;
+        }
+
+        static ActiveGoal mineType(String reqId, String filter, int count) {
+            ActiveGoal g = new ActiveGoal(reqId, "mine", "mc_mine", "Mining " + count + "x " + filter, 600);
+            g.blockFilter = filter;
+            g.desiredCount = count;
+            return g;
+        }
+
+        static ActiveGoal minePos(String reqId, BlockPos pos) {
+            ActiveGoal g = new ActiveGoal(reqId, "mine", "mc_mine", "Mining block at " + pos.toShortString(), 300);
+            g.targetBlockPos = pos;
+            g.desiredCount = 1;
+            return g;
+        }
     }
 }
