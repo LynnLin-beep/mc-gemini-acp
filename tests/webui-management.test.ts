@@ -502,6 +502,37 @@ describe('WebUI Management Upgrades (Probe, Modpack Bridge, Dynamic Connection &
       expect(dlJarBuf.readUInt32LE(0)).toBe(0x04034b50);
       expect(dlJarBuf.toString('utf8')).toContain('mc-gemini-bridge-defaults.json');
 
+      // 7. Live Activity Log Bus (/api/logs) & enriched /telemetry
+      const logsRes = await fetch(`${url}/api/logs`, { headers });
+      expect(logsRes.status).toBe(200);
+      const logsJson = (await logsRes.json()) as {
+        ok: boolean;
+        logs: Array<{ scope: string; level: string; message: string }>;
+        uptimeSec: number;
+      };
+      expect(logsJson.ok).toBe(true);
+      expect(typeof logsJson.uptimeSec).toBe('number');
+      expect(logsJson.logs.some((l) => l.scope === 'connection')).toBe(true);
+      expect(logsJson.logs.some((l) => l.scope === 'ai')).toBe(true);
+
+      const connOnlyRes = await fetch(`${url}/api/logs?scope=connection`, { headers });
+      const connOnlyJson = (await connOnlyRes.json()) as {
+        logs: Array<{ scope: string }>;
+      };
+      expect(connOnlyJson.logs.length).toBeGreaterThan(0);
+      expect(connOnlyJson.logs.every((l) => l.scope === 'connection')).toBe(true);
+
+      const telRes = await fetch(`${url}/telemetry`, { headers });
+      const telJson = (await telRes.json()) as {
+        telemetry: { uptimeSec: number; mcpTotalCalls: number; activeAiPrompts: number };
+      };
+      expect(typeof telJson.telemetry.uptimeSec).toBe('number');
+      expect(typeof telJson.telemetry.mcpTotalCalls).toBe('number');
+      expect(telJson.telemetry.activeAiPrompts).toBe(0);
+
+      const clearRes = await fetch(`${url}/api/logs`, { method: 'DELETE', headers });
+      expect((await clearRes.json()).ok).toBe(true);
+
       // Also verify BridgeBuildManager ZIP job completes at 100%
       const zipBuilder = new BridgeBuildManager({ cacheDir });
       const zipJob = zipBuilder.startJob({

@@ -33,6 +33,27 @@ export interface WebPromptResult {
   sessionId?: string | null;
 }
 
+export type DaemonLogScope =
+  | 'connection'
+  | 'ai'
+  | 'mcp'
+  | 'tool'
+  | 'bridge'
+  | 'bot'
+  | 'probe'
+  | 'system';
+
+export type DaemonLogLevel = 'info' | 'ok' | 'warn' | 'error';
+
+export interface DaemonLogEntry {
+  id: number;
+  ts: number;
+  scope: DaemonLogScope;
+  level: DaemonLogLevel;
+  message: string;
+  detail?: string;
+}
+
 export interface BotDaemonOptions {
   host: string;
   port: number;
@@ -130,9 +151,16 @@ export class BotDaemonServer {
   private sseClients = new Set<ServerResponse>();
   private heartbeatTimer: NodeJS.Timeout | null = null;
   private boundPort: number;
+  private readonly startedAt = Date.now();
   private readonly eventListener: (event: BotEvent) => void;
   private readonly mcpManager: StreamableHttpMcpSessionManager;
   private readonly bridgeBuilder: BridgeBuildManager;
+  private readonly activityLogs: DaemonLogEntry[] = [];
+  private nextLogId = 1;
+  private mcpTotalCalls = 0;
+  private mcpLastCallAt: number | null = null;
+  private mcpLastTool: string | null = null;
+  private activeAiPrompts = 0;
 
   constructor(private readonly options: BotDaemonOptions) {
     this.boundPort = options.port;
@@ -143,7 +171,36 @@ export class BotDaemonServer {
     this.mcpManager = new StreamableHttpMcpSessionManager(
       {
         getState: async () => this.options.controller.getSnapshot(),
-        callTool: (name, args) => this.options.controller.executeTool(name, args),
+        callTool: async (name, args) => {
+          const t0 = Date.now();
+          const argKeys = Object.keys(args ?? {});
+          const argPreview = argKeys.length
+            ? JSON.stringify(args).slice(0, 120)
+            : '{}';
+          this.recordLog('mcp', 'info', `Web/Remote MCP 调用 ${name}`, argPreview);
+          try {
+            const result = await this.options.controller.executeTool(name, args);
+            const ms = Date.now() - t0;
+            this.mcpTotalCalls += 1;
+            this.mcpLastCallAt = Date.now();
+            this.mcpLastTool = name;
+            this.recordLog(
+              'mcp',
+              result.ok ? 'ok' : 'warn',
+              `MCP ${name} ${result.ok ? '完成' : '返回警告'} (${ms}ms)`,
+              result.message?.slice(0, 220)
+            );
+            return result;
+          } catch (err) {
+            const ms = Date.now() - t0;
+            const errMsg = err instanceof Error ? err.message : String(err);
+            this.mcpTotalCalls += 1;
+            this.mcpLastCallAt = Date.now();
+            this.mcpLastTool = name;
+            this.recordLog('mcp', 'error', `MCP ${name} 异常 (${ms}ms)`, errMsg);
+            throw err;
+          }
+        },
         getActivePersona: this.options.manager
           ? async () => {
               const p = await this.options.manager!.getActivePersona();
@@ -159,6 +216,35 @@ export class BotDaemonServer {
       }
     );
     this.eventListener = (event: BotEvent) => {
+      const connTypes = new Set([
+        'spawn',
+        'kicked',
+        'error',
+        'end',
+        'auth_required',
+        'auto_login',
+        'mod_bridge_connected',
+        'mod_bridge_disconnected',
+      ]);
+      const scope: DaemonLogScope = connTypes.has(event.type) ? 'connection' : 'bot';
+      const level: DaemonLogLevel =
+        event.type === 'kicked' || event.type === 'error' || event.type === 'death' || event.type === 'task_failed'
+          ? 'error'
+          : event.type === 'auth_required' ||
+              event.type === 'mod_bridge_disconnected' ||
+              event.type === 'end' ||
+              event.type === 'low_health' ||
+              event.type === 'low_food' ||
+              event.type === 'hurt'
+            ? 'warn'
+            : event.type === 'spawn' ||
+                event.type === 'mod_bridge_connected' ||
+                event.type === 'task_completed' ||
+                event.type === 'auto_login'
+              ? 'ok'
+              : 'info';
+      this.recordLog(scope, level, `[${event.type}] ${event.summary}`);
+
       const data = `event: bot_event\ndata: ${JSON.stringify(event)}\n\n`;
       for (const client of this.sseClients) {
         try {
@@ -168,6 +254,49 @@ export class BotDaemonServer {
         }
       }
     };
+  }
+
+  recordLog(
+    scope: DaemonLogScope,
+    level: DaemonLogLevel,
+    message: string,
+    detail?: string
+  ): DaemonLogEntry {
+    const entry: DaemonLogEntry = {
+      id: this.nextLogId++,
+      ts: Date.now(),
+      scope,
+      level,
+      message: message.slice(0, 320),
+      ...(detail ? { detail: detail.slice(0, 480) } : {}),
+    };
+    this.activityLogs.push(entry);
+    if (this.activityLogs.length > 300) {
+      this.activityLogs.splice(0, this.activityLogs.length - 300);
+    }
+    const payload = `event: log_entry\ndata: ${JSON.stringify(entry)}\n\n`;
+    for (const client of this.sseClients) {
+      try {
+        client.write(payload);
+      } catch {
+        this.sseClients.delete(client);
+      }
+    }
+    return entry;
+  }
+
+  getLogs(options: { scope?: string; limit?: number } = {}): DaemonLogEntry[] {
+    const limit = Math.min(300, Math.max(1, options.limit ?? 120));
+    const scopes = options.scope
+      ? options.scope
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : [];
+    const filtered = scopes.length
+      ? this.activityLogs.filter((l) => scopes.includes(l.scope))
+      : this.activityLogs;
+    return filtered.slice(-limit);
   }
 
   get baseUrl(): string {
@@ -214,6 +343,13 @@ export class BotDaemonServer {
         }
       }
     }, 20_000);
+
+    this.recordLog(
+      'system',
+      'ok',
+      `控制面板与守护进程已就绪 (${this.options.host}:${this.boundPort})`,
+      `backend=${this.options.controller.getSnapshot().backend}, mcpSessionMode=${this.mcpManager.sessionMode}`
+    );
 
     return { url: this.baseUrl, port: this.boundPort };
   }
@@ -339,14 +475,46 @@ export class BotDaemonServer {
       }
 
       if (method === 'GET' && pathname === '/telemetry') {
+        const snap = this.options.controller.getSnapshot();
         sendJson(res, 200, {
           ok: true,
           telemetry: {
             ...(this.options.telemetryProvider?.() ?? {}),
+            startedAt: this.startedAt,
+            uptimeSec: Math.max(0, Math.floor((Date.now() - this.startedAt) / 1000)),
+            sseClients: this.sseClients.size,
             mcpSessionMode: this.mcpManager.sessionMode,
             activeMcpSessions: this.mcpManager.activeSessionIds.length,
+            mcpTotalCalls: this.mcpTotalCalls,
+            mcpLastCallAt: this.mcpLastCallAt,
+            mcpLastTool: this.mcpLastTool,
+            activeAiPrompts: this.activeAiPrompts,
+            loadedModsCount: snap.loadedMods?.length ?? 0,
+            waypointsCount: snap.waypoints?.length ?? 0,
+            notesCount: snap.notes?.length ?? 0,
+            episodesCount: snap.episodes?.length ?? 0,
           },
         });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/logs') {
+        const scope = url.searchParams.get('scope') ?? undefined;
+        const limitRaw = url.searchParams.get('limit');
+        const limit = limitRaw ? Number.parseInt(limitRaw, 10) : 120;
+        sendJson(res, 200, {
+          ok: true,
+          logs: this.getLogs({ scope, limit: Number.isFinite(limit) ? limit : 120 }),
+          startedAt: this.startedAt,
+          uptimeSec: Math.max(0, Math.floor((Date.now() - this.startedAt) / 1000)),
+        });
+        return;
+      }
+
+      if (method === 'DELETE' && pathname === '/api/logs') {
+        this.activityLogs.length = 0;
+        this.recordLog('system', 'info', '日志缓冲区已清空');
+        sendJson(res, 200, { ok: true });
         return;
       }
 
@@ -378,7 +546,16 @@ export class BotDaemonServer {
           );
           return;
         }
+        const t0 = Date.now();
+        this.recordLog('tool', 'info', `手动触发工具 ${toolName}`);
         const result = await this.options.controller.executeTool(toolName, validated.data);
+        const ms = Date.now() - t0;
+        this.recordLog(
+          'tool',
+          result.ok ? 'ok' : 'warn',
+          `工具 ${toolName} ${result.ok ? '成功' : '失败'} (${ms}ms)`,
+          result.message?.slice(0, 200)
+        );
         sendJson(res, result.errorCode === 'UNKNOWN_TOOL' ? 404 : 200, result);
         return;
       }
@@ -408,7 +585,19 @@ export class BotDaemonServer {
             : typeof body.port === 'string'
               ? Number.parseInt(body.port, 10)
               : 25565;
-        const probe = await probeMinecraftServer(host, Number.isFinite(port) ? port : 25565);
+        const targetPort = Number.isFinite(port) ? port : 25565;
+        this.recordLog('probe', 'info', `开始探测服务器 ${host}:${targetPort}`);
+        const probe = await probeMinecraftServer(host, targetPort);
+        this.recordLog(
+          'probe',
+          probe.online ? 'ok' : 'error',
+          probe.online
+            ? `探测成功 ${host}:${targetPort} · ${probe.versionName || 'unknown'} · ${probe.latencyMs ?? 0}ms`
+            : `探测失败 ${host}:${targetPort} 不可达`,
+          probe.online
+            ? `onlineMode=${String(probe.onlineMode)}, modLoader=${probe.modLoader}`
+            : probe.error || probe.recommendation
+        );
         sendJson(res, 200, { ok: true, probe });
         return;
       }
@@ -482,6 +671,12 @@ export class BotDaemonServer {
           token,
           botUsername,
         });
+        this.recordLog(
+          'bridge',
+          'info',
+          `已创建 Bridge 生成任务 #${job.id} (${loader.toUpperCase()} ${mcVersion} · .${format})`,
+          `wsUrl=${wsUrl}, bot=${botUsername}`
+        );
         sendJson(res, 202, { ok: true, job });
         return;
       }
@@ -616,18 +811,51 @@ export class BotDaemonServer {
             typeof body.autoLoginPassword === 'string' ? body.autoLoginPassword : undefined,
           saveName: typeof body.saveName === 'string' ? body.saveName : undefined,
         };
-        const connection = await this.options.manager.connectTo(reqData);
-        const servers = await this.options.manager.listSavedServers();
-        sendJson(res, 200, { ok: true, connection, servers });
+        const targetSummary =
+          reqData.backend === 'mod_bridge'
+            ? `mod_bridge (等待服务端伴生 Mod 连入, bot=${reqData.username || 'default'})`
+            : `${reqData.host || 'default'}:${reqData.port || 25565} (${reqData.backend || 'mineflayer'}, auth=${reqData.auth || 'default'}, user=${reqData.username || 'default'})`;
+        this.recordLog('connection', 'info', `正在发起连接：${targetSummary}`);
+        const t0 = Date.now();
+        try {
+          const connection = await this.options.manager.connectTo(reqData);
+          const servers = await this.options.manager.listSavedServers();
+          const ms = Date.now() - t0;
+          if (connection.backend === 'mod_bridge') {
+            this.recordLog(
+              'connection',
+              connection.connected ? 'ok' : 'info',
+              connection.connected
+                ? `ModBridge 已在线 (${ms}ms)`
+                : `ModBridge WebSocket 已启动监听 (${ms}ms)，等待 MC 服务端伴生 Mod 接入`,
+              connection.modBridgeWsUrl ?? undefined
+            );
+          } else {
+            this.recordLog(
+              'connection',
+              connection.connected ? 'ok' : 'info',
+              `已发起 Mineflayer 握手 (${ms}ms) -> ${connection.host}:${connection.port}`,
+              `auth=${connection.auth}, user=${connection.username}${connection.version ? ', ver=' + connection.version : ''}`
+            );
+          }
+          sendJson(res, 200, { ok: true, connection, servers });
+        } catch (err) {
+          const errMsg = err instanceof Error ? err.message : String(err);
+          this.recordLog('connection', 'error', `连接初始化失败：${targetSummary}`, errMsg);
+          throw err;
+        }
         return;
       }
 
       if (method === 'POST' && pathname === '/api/connection/disconnect') {
+        this.recordLog('connection', 'warn', '正在断开当前服务器连接...');
         if (this.options.manager) {
           const connection = await this.options.manager.disconnectCurrent();
+          this.recordLog('connection', 'ok', 'Bot 已安全退出当前服务器');
           sendJson(res, 200, { ok: true, connection });
         } else {
           await this.options.controller.disconnect();
+          this.recordLog('connection', 'ok', 'Bot 已安全退出当前服务器');
           sendJson(res, 200, { ok: true });
         }
         return;
@@ -751,11 +979,37 @@ export class BotDaemonServer {
         const activePersona = this.options.manager
           ? await this.options.manager.getActivePersona()
           : null;
-        const result = await this.options.promptHandler(
-          text,
-          activePersona ? { name: activePersona.name, prompt: activePersona.prompt } : null
+        this.activeAiPrompts += 1;
+        const t0 = Date.now();
+        this.recordLog(
+          'ai',
+          'info',
+          `收到 AI 指挥指令：${text.slice(0, 80)}${text.length > 80 ? '…' : ''}`,
+          activePersona ? `当前人格: ${activePersona.name}` : '默认系统提示词'
         );
-        sendJson(res, 200, result);
+        try {
+          const result = await this.options.promptHandler(
+            text,
+            activePersona ? { name: activePersona.name, prompt: activePersona.prompt } : null
+          );
+          const ms = Date.now() - t0;
+          this.recordLog(
+            'ai',
+            result.ok ? 'ok' : 'warn',
+            `AI 引擎${result.ok ? '执行完成' : '返回提示'} (${ms}ms · ${result.engine || 'planner'})`,
+            result.toolCalls?.length
+              ? `调用工具: ${result.toolCalls.join(', ')}`
+              : result.reply?.slice(0, 180)
+          );
+          sendJson(res, 200, result);
+        } catch (err) {
+          const ms = Date.now() - t0;
+          const errMsg = err instanceof Error ? err.message : String(err);
+          this.recordLog('ai', 'error', `AI 指令执行出错 (${ms}ms)`, errMsg);
+          throw err;
+        } finally {
+          this.activeAiPrompts = Math.max(0, this.activeAiPrompts - 1);
+        }
         return;
       }
 
