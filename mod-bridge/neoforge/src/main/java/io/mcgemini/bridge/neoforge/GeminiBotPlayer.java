@@ -10,6 +10,8 @@ import java.util.UUID;
 import net.minecraft.world.entity.player.Player;
 import java.util.function.Consumer;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.SectionPos;
+import net.minecraft.tags.FluidTags;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.UUIDUtil;
 import net.minecraft.network.Connection;
@@ -45,6 +47,12 @@ public final class GeminiBotPlayer extends ServerPlayer {
     private Consumer<String> onDeathCallback;
     private boolean spawning = false;
     private int respawnCooldownTicks = -1;
+    private int lastTrackedChunkX = Integer.MIN_VALUE;
+    private int lastTrackedChunkZ = Integer.MIN_VALUE;
+    private Vec3 lastStepPos = null;
+    private int stuckTicks = 0;
+    private int strafeTicks = 0;
+    private int strafeSign = 1;
 
     private GeminiBotPlayer(
             MinecraftServer server,
@@ -185,7 +193,27 @@ public final class GeminiBotPlayer extends ServerPlayer {
             return;
         }
         try {
-            // Execute full ServerPlayer tick (physics, gravity, swimming, food/regen, item pickup, chunk moves)
+            // Keep server chunk-loading ticket synchronized with virtual player movement
+            int cx = SectionPos.blockToSectionCoord(this.getBlockX());
+            int cz = SectionPos.blockToSectionCoord(this.getBlockZ());
+            if (cx != this.lastTrackedChunkX || cz != this.lastTrackedChunkZ) {
+                this.lastTrackedChunkX = cx;
+                this.lastTrackedChunkZ = cz;
+                this.serverLevel().getChunkSource().move(this);
+            }
+            // Prevent passive sinking/drowning when idle in water
+            if (this.isInWater()) {
+                double waterHeight = this.getFluidHeight(FluidTags.WATER);
+                if (this.isUnderWater() || waterHeight > 0.45 || this.getAirSupply() < 180) {
+                    Vec3 vel = this.getDeltaMovement();
+                    double minUp = this.isUnderWater() ? 0.14 : 0.07;
+                    if (vel.y < minUp) {
+                        this.setDeltaMovement(vel.x, minUp, vel.z);
+                        this.hasImpulse = true;
+                    }
+                }
+            }
+            // Execute full ServerPlayer tick (physics, gravity, swimming, food/regen, item pickup)
             this.doTick();
         } catch (Exception ignored) {
             // Guard against edge-case mod tick hooks
@@ -250,29 +278,76 @@ public final class GeminiBotPlayer extends ServerPlayer {
 
         if (dist3d <= stopRange || (horizDist <= stopRange && Math.abs(dy) <= 1.8)) {
             this.setSprinting(false);
+            this.setSwimming(false);
+            this.stuckTicks = 0;
+            this.strafeTicks = 0;
+            this.lastStepPos = null;
             Vec3 vel = this.getDeltaMovement();
             this.setDeltaMovement(vel.x * 0.2, vel.y, vel.z * 0.2);
             return true;
         }
 
-        double speed = sprint ? 0.28 : 0.215;
-        if (this.isInWater()) {
-            speed = 0.14;
+        // Detect horizontal stalls (e.g. colliding with shorelines, reefs, kelp, ice, or cliffs)
+        if (this.lastStepPos != null) {
+            double movedHoriz = Math.hypot(pos.x - this.lastStepPos.x, pos.z - this.lastStepPos.z);
+            if (movedHoriz < 0.035 || this.horizontalCollision) {
+                this.stuckTicks++;
+            } else {
+                this.stuckTicks = Math.max(0, this.stuckTicks - 2);
+            }
         }
+        this.lastStepPos = pos;
+
+        if (this.stuckTicks >= 8 && this.strafeTicks <= 0) {
+            this.strafeTicks = 14;
+            this.strafeSign = -this.strafeSign;
+        }
+
+        boolean inWater = this.isInWater();
+        double speed = inWater ? (sprint ? 0.22 : 0.17) : (sprint ? 0.28 : 0.215);
         double nx = horizDist > 0.001 ? dx / horizDist : 0.0;
         double nz = horizDist > 0.001 ? dz / horizDist : 0.0;
+
+        // Blend lateral sidestep when recovering from an obstacle
+        if (this.strafeTicks > 0) {
+            this.strafeTicks--;
+            double sx = -nz * this.strafeSign;
+            double sz = nx * this.strafeSign;
+            double bx = nx * 0.45 + sx * 0.85;
+            double bz = nz * 0.45 + sz * 0.85;
+            double blen = Math.hypot(bx, bz);
+            if (blen > 0.001) {
+                nx = bx / blen;
+                nz = bz / blen;
+            }
+        }
+
         Vec3 vel = this.getDeltaMovement();
         double nextVy = vel.y;
 
-        // Swim up if in water or jump over 1-block ledges when colliding horizontally
-        if (this.isInWater()) {
-            nextVy = dy > -0.2 ? 0.08 : -0.04;
-        } else if (this.onGround() && (this.horizontalCollision || (dy > 0.6 && horizDist < 2.2))) {
-            this.jumpFromGround();
-            nextVy = this.getDeltaMovement().y;
+        if (inWater) {
+            double waterHeight = this.getFluidHeight(FluidTags.WATER);
+            if (this.horizontalCollision || this.stuckTicks >= 6) {
+                // Strong upward hop to climb out of water onto 1-block shorelines/islands/ice
+                nextVy = 0.38;
+            } else if (this.isUnderWater() || waterHeight > 0.4 || this.getAirSupply() < 180) {
+                // Stay cleanly at the water surface so we never sink or drown
+                nextVy = dy > 0.2 ? 0.22 : 0.14;
+            } else if (dy < -1.5 && this.getAirSupply() >= 180) {
+                nextVy = -0.08;
+            } else {
+                nextVy = 0.06;
+            }
+            this.setSwimming(sprint && this.isUnderWater());
+        } else {
+            this.setSwimming(false);
+            if (this.onGround() && (this.horizontalCollision || this.stuckTicks >= 6 || (dy > 0.6 && horizDist < 2.2))) {
+                this.jumpFromGround();
+                nextVy = this.getDeltaMovement().y;
+            }
         }
 
-        this.setSprinting(sprint && !this.isInWater() && this.getFoodData().getFoodLevel() > 6);
+        this.setSprinting(sprint && !inWater && this.getFoodData().getFoodLevel() > 6);
         this.setDeltaMovement(nx * speed, nextVy, nz * speed);
         this.hasImpulse = true;
         return false;
