@@ -52,11 +52,12 @@ export class ModBridgeController extends EventEmitter implements IBotBackend {
   private modLoader = 'unknown';
   private latestState: BotSnapshot;
   private resolvedIdentity: ModBotIdentity | null = null;
+  private standby = false;
   private readonly identityResolver: (opts: ResolveIdentityOptions) => Promise<ModBotIdentity>;
   private readonly onMsaCode?: (data: MsaCodeData) => void;
   private readonly autoSpawn: boolean;
 
-  constructor(private readonly config: AppConfig, options: ModBridgeControllerOptions = {}) {
+  constructor(private config: AppConfig, options: ModBridgeControllerOptions = {}) {
     super();
     this.memory = new BotMemory(config.memoryPath);
     this.latestState = this.createEmptySnapshot();
@@ -155,6 +156,103 @@ export class ModBridgeController extends EventEmitter implements IBotBackend {
     await this.wsServer.start();
     // Wait briefly (up to 3.5s) for the companion mod to connect & complete handshake
     // so WebUI connect requests immediately reflect online status.
+    const deadline = Date.now() + 3500;
+    while (!this.latestState.connected && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 120));
+    }
+  }
+
+  private async resolveCurrentIdentity(): Promise<void> {
+    try {
+      this.resolvedIdentity = await this.identityResolver({
+        auth: this.config.mc.auth,
+        username: this.config.mc.username,
+        profilesFolder: this.config.mc.profilesFolder,
+        onMsaCode: (data) => {
+          this.emitBotEvent(
+            'auth_required',
+            'urgent',
+            `[微软正版登录] 请在浏览器打开 ${data.verification_uri} 并输入验证码: ${data.user_code}`,
+            { verification_uri: data.verification_uri, user_code: data.user_code }
+          );
+          if (this.onMsaCode) {
+            this.onMsaCode(data);
+          } else {
+            console.error(
+              `[mc-gemini-acp][Microsoft Auth] 请在浏览器打开 ${data.verification_uri} 并输入验证码: ${data.user_code}`
+            );
+          }
+        },
+      });
+      this.latestState.username = this.resolvedIdentity.username;
+      console.error(
+        `[ModBridge] Identity resolved: ${this.resolvedIdentity.username} (auth=${this.resolvedIdentity.authMode}, uuid=${this.resolvedIdentity.uuid}, props=${this.resolvedIdentity.properties?.length ?? 0})`
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error(`[ModBridge] Identity resolution failed, falling back to offline identity: ${msg}`);
+      this.resolvedIdentity = await this.identityResolver({
+        auth: 'offline',
+        username: this.config.mc.username,
+      });
+      this.latestState.username = this.resolvedIdentity.username;
+    }
+  }
+
+  /**
+   * Despawns the virtual player in Minecraft while keeping the WebSocket bridge
+   * connection alive in standby mode so the MC server never spams reconnect logs
+   * and re-joining is instantaneous.
+   */
+  async despawnBotStandby(): Promise<void> {
+    this.standby = true;
+    if (this.activePeer && this.activePeer.isOpen()) {
+      try {
+        this.activePeer.sendJson({ type: 'despawn_bot' } satisfies NodeToModMessage);
+        await new Promise((r) => setTimeout(r, 120));
+      } catch {
+        // ignore send errors
+      }
+    }
+    for (const [id, pending] of this.pendingActions) {
+      clearTimeout(pending.timer);
+      pending.resolve({
+        ok: false,
+        message: 'Bot disconnected into standby mode',
+        errorCode: 'BRIDGE_STANDBY',
+      });
+      this.pendingActions.delete(id);
+    }
+    this.latestState.connected = false;
+    await this.memory.flush();
+  }
+
+  /**
+   * Re-spawns the virtual player with updated config/identity over the existing
+   * WebSocket bridge connection if already open, or falls back to connect().
+   */
+  async respawnBotWithConfig(nextConfig: AppConfig): Promise<void> {
+    this.config = nextConfig;
+    this.standby = false;
+    await this.resolveCurrentIdentity();
+
+    if (this.activePeer && this.activePeer.isOpen()) {
+      const effectiveUsername = this.resolvedIdentity?.username || this.config.mc.username;
+      this.latestState.username = effectiveUsername;
+      this.latestState.connected = true;
+      this.activePeer.sendJson({
+        type: 'spawn_bot',
+        sessionUsername: effectiveUsername,
+        ...(this.resolvedIdentity ? { identity: this.resolvedIdentity } : {}),
+      } satisfies NodeToModMessage);
+      this.emitBotEvent('spawn', 'normal', `Mod 整合包玩家 ${effectiveUsername} 已就绪。`, {
+        modLoader: this.modLoader,
+      });
+      await this.requestFreshState(1500).catch(() => undefined);
+      return;
+    }
+
+    await this.wsServer.start();
     const deadline = Date.now() + 3500;
     while (!this.latestState.connected && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 120));
@@ -460,7 +558,8 @@ export class ModBridgeController extends EventEmitter implements IBotBackend {
       this.modLoader = msg.modLoader || 'fabric';
       this.loadedMods = Array.isArray(msg.mods) ? msg.mods : [];
       this.customActions = Array.isArray(msg.customActions) ? msg.customActions : [];
-      this.latestState.connected = true;
+      const shouldSpawn = !this.standby && this.autoSpawn;
+      this.latestState.connected = !this.standby;
       const effectiveUsername =
         this.resolvedIdentity?.username || msg.username || this.config.mc.username;
       this.latestState.username = effectiveUsername;
@@ -474,8 +573,11 @@ export class ModBridgeController extends EventEmitter implements IBotBackend {
         profile: this.config.mc.profile,
         sessionUsername: effectiveUsername,
         ...(this.resolvedIdentity ? { identity: this.resolvedIdentity } : {}),
-        autoSpawn: this.autoSpawn,
+        autoSpawn: shouldSpawn,
       } satisfies NodeToModMessage);
+      if (this.standby) {
+        return;
+      }
 
       this.emitBotEvent(
         'mod_bridge_connected',

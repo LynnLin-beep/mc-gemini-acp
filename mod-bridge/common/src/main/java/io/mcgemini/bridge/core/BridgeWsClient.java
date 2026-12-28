@@ -30,6 +30,8 @@ public final class BridgeWsClient {
     private final ScheduledExecutorService scheduler;
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final AtomicBoolean reconnectScheduled = new AtomicBoolean(false);
+    private final AtomicBoolean offlineLogged = new AtomicBoolean(false);
+    private volatile int consecutiveFailures = 0;
     private volatile WebSocket socket;
 
     public BridgeWsClient(
@@ -112,7 +114,9 @@ public final class BridgeWsClient {
             scheduleReconnect();
             return;
         }
-        logger.accept("[mc-gemini-bridge] Connecting to " + uri + " ...");
+        if (!offlineLogged.get()) {
+            logger.accept("[mc-gemini-bridge] Connecting to " + uri + " ...");
+        }
         httpClient.newWebSocketBuilder()
                 .header("Authorization", "Bearer " + config.token)
                 .connectTimeout(Duration.ofSeconds(10))
@@ -129,11 +133,16 @@ public final class BridgeWsClient {
                         return;
                     }
                     if (err != null) {
-                        logger.accept("[mc-gemini-bridge] Connect failed (" + err.getMessage() + "), retrying in 2s...");
+                        consecutiveFailures++;
+                        if (offlineLogged.compareAndSet(false, true)) {
+                            logger.accept("[mc-gemini-bridge] Daemon unreachable (" + err.getMessage() + "); retrying silently in background.");
+                        }
                         scheduleReconnect();
                         return;
                     }
                     this.socket = ws;
+                    consecutiveFailures = 0;
+                    offlineLogged.set(false);
                     logger.accept("[mc-gemini-bridge] Connected to mc-gemini-acp!");
                     onConnected.run();
                 });
@@ -148,10 +157,11 @@ public final class BridgeWsClient {
         if (!reconnectScheduled.compareAndSet(false, true)) {
             return;
         }
+        int delaySec = consecutiveFailures <= 5 ? 2 : (consecutiveFailures <= 20 ? 5 : 10);
         scheduler.schedule(() -> {
             reconnectScheduled.set(false);
             connectNow();
-        }, 2, TimeUnit.SECONDS);
+        }, delaySec, TimeUnit.SECONDS);
     }
 
     private void handleDisconnect(WebSocket webSocket) {

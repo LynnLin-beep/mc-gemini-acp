@@ -90,6 +90,7 @@ export interface NodePingMessage {
 
 export interface NodeSpawnBotMessage {
   type: 'spawn_bot';
+  sessionUsername?: string;
   identity?: ModBotIdentity;
 }
 

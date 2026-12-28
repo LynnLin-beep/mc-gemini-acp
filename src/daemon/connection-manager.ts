@@ -257,14 +257,6 @@ export class ManagedBotBackend extends EventEmitter implements IBotBackend {
   async connectTo(req: ConnectionSwitchRequest): Promise<ConnectionStatusInfo> {
     await this.ensurePanelStateLoaded();
 
-    // Cleanly tear down previous backend
-    this.active.off('bot_event', this.forwardListener);
-    try {
-      await this.active.disconnect();
-    } catch {
-      // ignore disconnect errors during switch
-    }
-
     const nextCfg = structuredClone(this.currentConfig);
     if (req.backend === 'mineflayer' || req.backend === 'mod_bridge') {
       nextCfg.backend = req.backend;
@@ -302,9 +294,20 @@ export class ManagedBotBackend extends EventEmitter implements IBotBackend {
     this.lastAuthPrompt = null;
     this.disconnectedManually = false;
 
-    this.active = this.createBackend(nextCfg);
-    this.active.on('bot_event', this.forwardListener);
-    await this.active.connect();
+    if (nextCfg.backend === 'mod_bridge' && this.active instanceof ModBridgeController) {
+      // Reuse the live WebSocket bridge server instead of tearing it down
+      await this.active.respawnBotWithConfig(nextCfg);
+    } else {
+      this.active.off('bot_event', this.forwardListener);
+      try {
+        await this.active.disconnect();
+      } catch {
+        // ignore disconnect errors during switch
+      }
+      this.active = this.createBackend(nextCfg);
+      this.active.on('bot_event', this.forwardListener);
+      await this.active.connect();
+    }
 
     if (req.saveName && req.saveName.trim()) {
       await this.saveServer({
@@ -324,7 +327,13 @@ export class ManagedBotBackend extends EventEmitter implements IBotBackend {
 
   async disconnectCurrent(): Promise<ConnectionStatusInfo> {
     await this.ensurePanelStateLoaded();
-    await this.disconnect();
+    if (this.active instanceof ModBridgeController) {
+      this.disconnectedManually = true;
+      this.lastAuthPrompt = null;
+      await this.active.despawnBotStandby();
+    } else {
+      await this.disconnect();
+    }
     return this.getConnectionInfo();
   }
 

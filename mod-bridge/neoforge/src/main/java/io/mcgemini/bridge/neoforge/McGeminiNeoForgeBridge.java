@@ -163,7 +163,7 @@ public final class McGeminiNeoForgeBridge {
         }
 
         int syncPeriod = Math.max(10, config.syncIntervalTicks);
-        if (tickCounter % syncPeriod == 0 && wsClient != null && wsClient.isConnected()) {
+        if (tickCounter % syncPeriod == 0 && wsClient != null && wsClient.isConnected() && !this.manuallyDespawned) {
             if (player != null) {
                 wsClient.sendJson(ProtocolModels.stateUpdate(null, serializePlayer(player)));
             }
