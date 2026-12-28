@@ -41,7 +41,11 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.SwordItem;
 import net.minecraft.world.item.TieredItem;
 import net.minecraft.world.level.block.BedBlock;
+import net.minecraft.world.inventory.AbstractContainerMenu;
+import net.minecraft.world.inventory.ClickType;
+import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.crafting.CraftingRecipe;
+import net.minecraft.world.item.crafting.Recipe;
 import net.minecraft.world.item.crafting.Ingredient;
 import net.minecraft.world.item.crafting.RecipeHolder;
 import net.minecraft.world.item.crafting.RecipeType;
@@ -977,7 +981,8 @@ public final class McGeminiNeoForgeBridge {
                         if (sneak) player.setShiftKeyDown(prevSneak);
                     }
                     player.swing(InteractionHand.MAIN_HAND, true);
-                    if (player.containerMenu != player.inventoryMenu) {
+                    boolean keepOpen = args.has("keepOpen") && args.get("keepOpen").getAsBoolean();
+                    if (!keepOpen && player.containerMenu != player.inventoryMenu) {
                         player.closeContainer();
                     }
                     BlockState after = level.getBlockState(pos);
@@ -1567,10 +1572,204 @@ public final class McGeminiNeoForgeBridge {
                             JsonObject caps = inspectCapabilities(level, pos);
                             sendActionResult(requestId, true, "Capabilities at (" + pos.getX() + ", " + pos.getY() + ", " + pos.getZ() + "): " + caps.get("summary").getAsString(), caps, null);
                         }
+                        case "open_menu" -> {
+                            boolean sneak = params.has("sneak") && params.get("sneak").getAsBoolean();
+                            boolean prevSneak = player.isShiftKeyDown();
+                            if (sneak) player.setShiftKeyDown(true);
+                            try {
+                                if (params.has("x") && params.has("y") && params.has("z")) {
+                                    BlockPos pos = new BlockPos((int) Math.floor(getNum(params, "x", 0)), (int) Math.floor(getNum(params, "y", 0)), (int) Math.floor(getNum(params, "z", 0)));
+                                    Vec3 center = Vec3.atCenterOf(pos);
+                                    if (player.position().distanceTo(center) > 6.5) {
+                                        sendActionResult(requestId, false, "Block at (" + pos.getX() + ", " + pos.getY() + ", " + pos.getZ() + ") is too far (> 6.5m).", null, "OUT_OF_RANGE");
+                                        return;
+                                    }
+                                    if (player instanceof GeminiBotPlayer bot) bot.lookAtPos(center);
+                                    Direction face = Direction.getNearest(player.getX() - center.x, player.getEyeY() - center.y, player.getZ() - center.z);
+                                    BlockHitResult hit = new BlockHitResult(center, face, pos, false);
+                                    InteractionResult res = player.gameMode.useItemOn(player, level, player.getMainHandItem(), InteractionHand.MAIN_HAND, hit);
+                                    if (!res.consumesAction() && !sneak) {
+                                        level.getBlockState(pos).useWithoutItem(level, player, hit);
+                                    }
+                                } else {
+                                    String filter = getStr(params, "entityName", getStr(params, "name", "")).toLowerCase(Locale.ROOT);
+                                    double radius = Math.max(2, Math.min(12, getNum(params, "radius", 6)));
+                                    List<Entity> candidates = level.getEntitiesOfClass(Entity.class, player.getBoundingBox().inflate(radius), e -> e != player && e.isAlive());
+                                    candidates.sort(Comparator.comparingDouble(e -> e.distanceToSqr(player)));
+                                    Entity target = null;
+                                    for (Entity e : candidates) {
+                                        String id = BuiltInRegistries.ENTITY_TYPE.getKey(e.getType()).toString().toLowerCase(Locale.ROOT);
+                                        String nm = e.getName().getString().toLowerCase(Locale.ROOT);
+                                        if (filter.isEmpty() || id.contains(filter) || nm.contains(filter)) {
+                                            target = e;
+                                            break;
+                                        }
+                                    }
+                                    if (target == null) {
+                                        sendActionResult(requestId, false, "No target block (x,y,z) or matching entity found for open_menu.", null, "NOT_FOUND");
+                                        return;
+                                    }
+                                    if (player instanceof GeminiBotPlayer bot) bot.lookAtPos(target.getEyePosition());
+                                    player.interactOn(target, InteractionHand.MAIN_HAND);
+                                }
+                            } finally {
+                                if (sneak) player.setShiftKeyDown(prevSneak);
+                            }
+                            player.swing(InteractionHand.MAIN_HAND, true);
+                            if (player.containerMenu == player.inventoryMenu) {
+                                sendActionResult(requestId, false, "Interaction completed, but no container menu was opened.", null, "NO_MENU_OPENED");
+                                return;
+                            }
+                            JsonObject menuData = serializeMenu(player, player.containerMenu);
+                            sendActionResult(requestId, true, "Opened menu: " + menuData.get("summary").getAsString(), menuData, null);
+                        }
+                        case "inspect_menu" -> {
+                            if (player.containerMenu == player.inventoryMenu) {
+                                JsonObject empty = new JsonObject();
+                                empty.addProperty("open", false);
+                                sendActionResult(requestId, true, "No container menu is currently open.", empty, null);
+                                return;
+                            }
+                            JsonObject menuData = serializeMenu(player, player.containerMenu);
+                            sendActionResult(requestId, true, "Open menu: " + menuData.get("summary").getAsString(), menuData, null);
+                        }
+                        case "click_menu" -> {
+                            if (player.containerMenu == player.inventoryMenu) {
+                                sendActionResult(requestId, false, "No container menu is open. Call mc_mod_action(action='open_menu', ...) first.", null, "NO_MENU_OPEN");
+                                return;
+                            }
+                            AbstractContainerMenu menu = player.containerMenu;
+                            if (!params.has("slot")) {
+                                sendActionResult(requestId, false, "params.slot (slot index) is required.", null, "INVALID_ARGS");
+                                return;
+                            }
+                            int slotIdx = (int) getNum(params, "slot", -1);
+                            int button = (int) getNum(params, "button", 0);
+                            String typeStr = getStr(params, "clickType", "pickup").toLowerCase(Locale.ROOT);
+                            ClickType clickType = switch (typeStr) {
+                                case "quick_move", "shift", "shift_click" -> ClickType.QUICK_MOVE;
+                                case "swap" -> ClickType.SWAP;
+                                case "throw", "drop" -> ClickType.THROW;
+                                case "pickup_all" -> ClickType.PICKUP_ALL;
+                                default -> ClickType.PICKUP;
+                            };
+                            if (slotIdx != -999 && (slotIdx < 0 || slotIdx >= menu.slots.size())) {
+                                sendActionResult(requestId, false, "Slot index " + slotIdx + " out of bounds (0.." + (menu.slots.size() - 1) + ").", null, "INVALID_SLOT");
+                                return;
+                            }
+                            menu.clicked(slotIdx, button, clickType, player);
+                            menu.broadcastChanges();
+                            JsonObject menuData = serializeMenu(player, menu);
+                            sendActionResult(requestId, true, "Clicked slot " + slotIdx + " (" + clickType.name() + ", btn=" + button + ") -> " + menuData.get("summary").getAsString(), menuData, null);
+                        }
+                        case "close_menu" -> {
+                            if (player.containerMenu != player.inventoryMenu) {
+                                player.closeContainer();
+                                sendActionResult(requestId, true, "Closed active container menu.", null, null);
+                            } else {
+                                sendActionResult(requestId, true, "No container menu was open.", null, null);
+                            }
+                        }
+                        case "search_recipes" -> {
+                            String query = getStr(params, "query", getStr(params, "itemName", "")).toLowerCase(Locale.ROOT).trim();
+                            String typeFilter = getStr(params, "recipeType", "").toLowerCase(Locale.ROOT).trim();
+                            int limit = (int) Math.max(1, Math.min(50, getNum(params, "limit", 20)));
+                            JsonArray matches = new JsonArray();
+                            for (RecipeHolder<?> holder : level.getRecipeManager().getRecipes()) {
+                                Recipe<?> recipe = holder.value();
+                                ResourceLocation typeKey = BuiltInRegistries.RECIPE_TYPE.getKey(recipe.getType());
+                                String typeId = typeKey != null ? typeKey.toString() : recipe.getType().toString();
+                                if (!typeFilter.isEmpty() && !typeId.toLowerCase(Locale.ROOT).contains(typeFilter)) continue;
+
+                                ItemStack out = recipe.getResultItem(level.registryAccess());
+                                String outId = out.isEmpty() ? "" : BuiltInRegistries.ITEM.getKey(out.getItem()).toString();
+                                String outName = out.isEmpty() ? "" : out.getHoverName().getString();
+                                String recId = holder.id().toString();
+
+                                if (!query.isEmpty()
+                                        && !recId.toLowerCase(Locale.ROOT).contains(query)
+                                        && !outId.toLowerCase(Locale.ROOT).contains(query)
+                                        && !outName.toLowerCase(Locale.ROOT).contains(query)
+                                        && !typeId.toLowerCase(Locale.ROOT).contains(query)) {
+                                    continue;
+                                }
+                                JsonObject row = new JsonObject();
+                                row.addProperty("id", recId);
+                                row.addProperty("type", typeId);
+                                if (!out.isEmpty()) {
+                                    row.addProperty("outputItem", outId);
+                                    row.addProperty("outputName", outName);
+                                    row.addProperty("outputCount", out.getCount());
+                                }
+                                JsonArray ings = new JsonArray();
+                                for (Ingredient ing : recipe.getIngredients()) {
+                                    if (ing.isEmpty()) continue;
+                                    ItemStack[] items = ing.getItems();
+                                    if (items.length > 0) {
+                                        String first = BuiltInRegistries.ITEM.getKey(items[0].getItem()).toString();
+                                        ings.add(items.length > 1 ? first + " (+" + (items.length - 1) + " alt)" : first);
+                                    }
+                                }
+                                row.add("ingredients", ings);
+                                matches.add(row);
+                                if (matches.size() >= limit) break;
+                            }
+                            JsonObject data = new JsonObject();
+                            data.addProperty("query", query);
+                            data.addProperty("recipeType", typeFilter);
+                            data.add("recipes", matches);
+                            sendActionResult(requestId, true, "Found " + matches.size() + " recipe(s) across all loaded vanilla & mod RecipeTypes.", data, null);
+                        }
+                        case "find_by_tag" -> {
+                            String tagFilter = getStr(params, "tag", "").toLowerCase(Locale.ROOT).trim().replace("#", "");
+                            if (tagFilter.isEmpty()) {
+                                sendActionResult(requestId, false, "params.tag is required (e.g. 'c:ores', 'minecraft:logs', 'c:chests', 'crops').", null, "INVALID_ARGS");
+                                return;
+                            }
+                            int radius = (int) Math.max(2, Math.min(32, getNum(params, "radius", 16)));
+                            int maxCount = (int) Math.max(1, Math.min(30, getNum(params, "count", 10)));
+                            BlockPos origin = player.blockPosition();
+                            List<BlockPos> found = new ArrayList<>();
+                            int dyRange = Math.min(radius, 12);
+                            for (int r = 1; r <= radius && found.size() < maxCount * 2; r++) {
+                                for (int dx = -r; dx <= r; dx++) {
+                                    for (int dz = -r; dz <= r; dz++) {
+                                        if (Math.abs(dx) != r && Math.abs(dz) != r) continue;
+                                        for (int dy = -dyRange; dy <= dyRange; dy++) {
+                                            BlockPos bp = origin.offset(dx, dy, dz);
+                                            BlockState st = level.getBlockState(bp);
+                                            if (st.isAir()) continue;
+                                            boolean matchedTag = st.getTags().anyMatch(tk -> tk.location().toString().toLowerCase(Locale.ROOT).contains(tagFilter));
+                                            if (matchedTag) {
+                                                found.add(bp.immutable());
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            found.sort(Comparator.comparingDouble(bp -> bp.distSqr(origin)));
+                            JsonArray arr = new JsonArray();
+                            int shown = Math.min(found.size(), maxCount);
+                            for (int i = 0; i < shown; i++) {
+                                BlockPos bp = found.get(i);
+                                BlockState st = level.getBlockState(bp);
+                                JsonObject b = new JsonObject();
+                                b.addProperty("block", BuiltInRegistries.BLOCK.getKey(st.getBlock()).toString());
+                                b.addProperty("x", bp.getX());
+                                b.addProperty("y", bp.getY());
+                                b.addProperty("z", bp.getZ());
+                                b.addProperty("distance", Math.round(Math.sqrt(bp.distSqr(origin)) * 10.0) / 10.0);
+                                arr.add(b);
+                            }
+                            JsonObject data = new JsonObject();
+                            data.addProperty("tag", tagFilter);
+                            data.add("blocks", arr);
+                            sendActionResult(requestId, true, "Found " + arr.size() + " block(s) matching tag '" + tagFilter + "' within " + radius + "m.", data, null);
+                        }
                         default -> sendActionResult(
                                 requestId,
                                 false,
-                                "Unknown mc_mod_action '" + action + "'. Supported actions: interact_entity, sneak_right_click_block, inspect_capabilities.",
+                                "Unknown mc_mod_action '" + action + "'. Supported actions: interact_entity, sneak_right_click_block, inspect_capabilities, open_menu, inspect_menu, click_menu, close_menu, search_recipes, find_by_tag.",
                                 null,
                                 "UNKNOWN_MOD_ACTION"
                         );
@@ -1871,6 +2070,49 @@ public final class McGeminiNeoForgeBridge {
         out.addProperty("usedSlots", usedSlots);
         out.add("items", items);
         out.addProperty("summary", sb.toString());
+        return out;
+    }
+
+    private static JsonObject serializeMenu(ServerPlayer player, AbstractContainerMenu menu) {
+        JsonObject out = new JsonObject();
+        out.addProperty("open", true);
+        out.addProperty("containerId", menu.containerId);
+        out.addProperty("menuClass", menu.getClass().getSimpleName());
+        ItemStack carried = menu.getCarried();
+        if (!carried.isEmpty()) {
+            JsonObject c = new JsonObject();
+            c.addProperty("item", BuiltInRegistries.ITEM.getKey(carried.getItem()).toString());
+            c.addProperty("count", carried.getCount());
+            out.add("carried", c);
+        }
+        JsonArray slots = new JsonArray();
+        int nonEmpty = 0;
+        int modSlots = 0;
+        for (int i = 0; i < menu.slots.size(); i++) {
+            Slot s = menu.slots.get(i);
+            boolean isPlayerInv = s.container == player.getInventory();
+            if (!isPlayerInv) modSlots++;
+            ItemStack st = s.getItem();
+            if (!st.isEmpty() || !isPlayerInv) {
+                JsonObject row = new JsonObject();
+                row.addProperty("index", i);
+                row.addProperty("owner", isPlayerInv ? "player" : "container");
+                if (!st.isEmpty()) {
+                    nonEmpty++;
+                    row.addProperty("item", BuiltInRegistries.ITEM.getKey(st.getItem()).toString());
+                    row.addProperty("name", st.getHoverName().getString());
+                    row.addProperty("count", st.getCount());
+                } else {
+                    row.addProperty("item", "empty");
+                    row.addProperty("count", 0);
+                }
+                slots.add(row);
+            }
+        }
+        out.addProperty("totalSlots", menu.slots.size());
+        out.addProperty("containerSlots", modSlots);
+        out.add("slots", slots);
+        out.addProperty("summary", menu.getClass().getSimpleName() + " (" + modSlots + " container slots, " + menu.slots.size() + " total, " + nonEmpty + " non-empty)");
         return out;
     }
 

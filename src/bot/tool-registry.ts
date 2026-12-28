@@ -645,7 +645,7 @@ export const MC_TOOLS: RegisteredTool[] = [
     name: 'mc_mod_action',
     category: 'modpack',
     description:
-      'Invoke a custom modpack-specific action exposed by the Fabric/NeoForge Mod Bridge (e.g. interacting with Create/Mekanism/AE2/Waystones machines or menus).',
+      'Invoke a universal modpack action exposed by the NeoForge Mod Bridge. Supported actions: interact_entity, sneak_right_click_block, inspect_capabilities, open_menu, inspect_menu, click_menu (pickup/quick_move/swap/throw), close_menu, search_recipes (all vanilla+mod RecipeTypes), find_by_tag (e.g. c:ores, c:chests, crops).',
     shape: {
       action: z.string().min(1).describe('Custom action name exposed by the bridge mod.'),
       params: z.record(z.unknown()).optional().describe('Optional JSON parameters for the custom mod action.'),
