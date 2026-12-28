@@ -23,10 +23,15 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.Container;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.animal.Animal;
+import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.food.FoodProperties;
@@ -36,7 +41,15 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.SwordItem;
 import net.minecraft.world.item.TieredItem;
 import net.minecraft.world.level.block.BedBlock;
+import net.minecraft.world.item.crafting.CraftingRecipe;
+import net.minecraft.world.item.crafting.Ingredient;
+import net.minecraft.world.item.crafting.RecipeHolder;
+import net.minecraft.world.item.crafting.RecipeType;
+import net.minecraft.world.level.block.ChestBlock;
+import net.minecraft.world.level.block.CropBlock;
+import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
@@ -44,7 +57,14 @@ import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.ModList;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.fml.loading.FMLPaths;
+import net.neoforged.neoforge.capabilities.Capabilities;
 import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.energy.IEnergyStorage;
+import net.neoforged.neoforge.fluids.FluidStack;
+import net.neoforged.neoforge.fluids.capability.IFluidHandler;
+import net.neoforged.neoforge.items.IItemHandler;
+import net.neoforged.neoforge.items.ItemHandlerHelper;
+import net.neoforged.neoforge.items.wrapper.InvWrapper;
 import net.neoforged.neoforge.event.ServerChatEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.event.server.ServerStartedEvent;
@@ -783,7 +803,7 @@ public final class McGeminiNeoForgeBridge {
                     this.modeFollowRange = range;
                     sendActionResult(requestId, true, "Now following " + this.modeFollowTarget + " (distance=" + range + "m).", null, null);
                 }
-                case "mc_mine", "mc_collect_block" -> {
+                case "mc_mine", "mc_collect_block", "mc_dig_block" -> {
                     if (args.has("x") && args.has("y") && args.has("z")) {
                         BlockPos bp = new BlockPos((int) Math.floor(getNum(args, "x", 0)), (int) Math.floor(getNum(args, "y", 0)), (int) Math.floor(getNum(args, "z", 0)));
                         this.activeGoal = ActiveGoal.minePos(requestId, bp);
@@ -865,7 +885,7 @@ public final class McGeminiNeoForgeBridge {
                     int equipped = equipBestArmorAndWeapon(player);
                     sendActionResult(requestId, true, "Equipped best available gear (" + equipped + " item(s) updated).", null, null);
                 }
-                case "mc_drop", "mc_toss" -> {
+                case "mc_drop", "mc_toss", "mc_drop_item" -> {
                     String itemFilter = getStr(args, "itemName", getStr(args, "name", "")).toLowerCase(Locale.ROOT);
                     int count = (int) Math.max(1, getNum(args, "count", 1));
                     int slot = findInventorySlot(player.getInventory(), itemFilter, false);
@@ -916,10 +936,650 @@ public final class McGeminiNeoForgeBridge {
                     }
                     sendActionResult(requestId, true, "Mode '" + mode + "' set to " + enabled + ".", null, null);
                 }
+                case "mc_activate_block", "mc_interact_block", "mc_right_click" -> {
+                    if (!args.has("x") || !args.has("y") || !args.has("z")) {
+                        sendActionResult(requestId, false, "Coordinates (x, y, z) are required for mc_activate_block.", null, "INVALID_ARGS");
+                        return;
+                    }
+                    int bx = (int) Math.floor(getNum(args, "x", 0));
+                    int by = (int) Math.floor(getNum(args, "y", 0));
+                    int bz = (int) Math.floor(getNum(args, "z", 0));
+                    BlockPos pos = new BlockPos(bx, by, bz);
+                    ServerLevel level = player.serverLevel();
+                    Vec3 center = Vec3.atCenterOf(pos);
+                    double dist = player.position().distanceTo(center);
+                    if (dist > 6.5) {
+                        sendActionResult(requestId, false, "Block at (" + bx + ", " + by + ", " + bz + ") is too far (" + String.format(Locale.ROOT, "%.1f", dist) + "m > 6.5m). Move closer with mc_go_to first.", null, "OUT_OF_RANGE");
+                        return;
+                    }
+                    BlockState before = level.getBlockState(pos);
+                    if (before.isAir()) {
+                        sendActionResult(requestId, false, "No block at (" + bx + ", " + by + ", " + bz + ") (air).", null, "BLOCK_NOT_FOUND");
+                        return;
+                    }
+                    if (player instanceof GeminiBotPlayer bot) bot.lookAtPos(center);
+                    Direction face = Direction.getNearest(
+                            player.getX() - center.x,
+                            player.getEyeY() - center.y,
+                            player.getZ() - center.z
+                    );
+                    boolean sneak = args.has("sneak") && args.get("sneak").getAsBoolean();
+                    boolean prevSneak = player.isShiftKeyDown();
+                    if (sneak) player.setShiftKeyDown(true);
+                    BlockHitResult hit = new BlockHitResult(center, face, pos, false);
+                    InteractionResult res;
+                    try {
+                        res = player.gameMode.useItemOn(player, level, player.getMainHandItem(), InteractionHand.MAIN_HAND, hit);
+                        if (!res.consumesAction() && !sneak) {
+                            res = level.getBlockState(pos).useWithoutItem(level, player, hit);
+                        }
+                    } finally {
+                        if (sneak) player.setShiftKeyDown(prevSneak);
+                    }
+                    player.swing(InteractionHand.MAIN_HAND, true);
+                    if (player.containerMenu != player.inventoryMenu) {
+                        player.closeContainer();
+                    }
+                    BlockState after = level.getBlockState(pos);
+                    String blockId = BuiltInRegistries.BLOCK.getKey(after.getBlock()).toString();
+                    StringBuilder stateNotes = new StringBuilder();
+                    if (after.hasProperty(BlockStateProperties.OPEN)) {
+                        stateNotes.append("open=").append(after.getValue(BlockStateProperties.OPEN));
+                    }
+                    if (after.hasProperty(BlockStateProperties.POWERED)) {
+                        if (!stateNotes.isEmpty()) stateNotes.append(", ");
+                        stateNotes.append("powered=").append(after.getValue(BlockStateProperties.POWERED));
+                    }
+                    if (after.hasProperty(BlockStateProperties.LIT)) {
+                        if (!stateNotes.isEmpty()) stateNotes.append(", ");
+                        stateNotes.append("lit=").append(after.getValue(BlockStateProperties.LIT));
+                    }
+                    JsonObject data = new JsonObject();
+                    data.addProperty("block", blockId);
+                    data.addProperty("result", res.name());
+                    JsonObject posObj = new JsonObject();
+                    posObj.addProperty("x", bx);
+                    posObj.addProperty("y", by);
+                    posObj.addProperty("z", bz);
+                    data.add("pos", posObj);
+                    if (!stateNotes.isEmpty()) {
+                        data.addProperty("state", stateNotes.toString());
+                    }
+                    // If target block is a container, include its contents too
+                    ContainerAccess container = resolveContainer(level, pos);
+                    String extra = "";
+                    if (container != null) {
+                        JsonObject invSummary = readContainerSummary(container.handler);
+                        data.add("container", invSummary);
+                        extra = " | Container: " + invSummary.get("summary").getAsString();
+                    }
+                    String suffix = stateNotes.isEmpty() ? "" : " [" + stateNotes + "]";
+                    sendActionResult(
+                            requestId,
+                            true,
+                            "Right-clicked " + blockId + " at (" + bx + ", " + by + ", " + bz + ")" + suffix + " (" + res.name() + ")" + extra,
+                            data,
+                            null
+                    );
+                }
+                case "mc_use_held_item" -> {
+                    ServerLevel level = player.serverLevel();
+                    ItemStack held = player.getMainHandItem();
+                    InteractionResult res = player.gameMode.useItem(player, level, held, InteractionHand.MAIN_HAND);
+                    player.swing(InteractionHand.MAIN_HAND, true);
+                    String itemId = BuiltInRegistries.ITEM.getKey(held.getItem()).toString();
+                    sendActionResult(requestId, true, "Used held item " + itemId + " (" + res.name() + ").", null, null);
+                }
+                case "mc_inspect_chest" -> {
+                    ServerLevel level = player.serverLevel();
+                    BlockPos pos;
+                    if (args.has("x") && args.has("y") && args.has("z")) {
+                        pos = new BlockPos(
+                                (int) Math.floor(getNum(args, "x", 0)),
+                                (int) Math.floor(getNum(args, "y", 0)),
+                                (int) Math.floor(getNum(args, "z", 0))
+                        );
+                    } else {
+                        pos = findNearestContainer(level, player.blockPosition(), 16);
+                        if (pos == null) {
+                            sendActionResult(requestId, false, "No chest or container found within 16m.", null, "BLOCK_NOT_FOUND");
+                            return;
+                        }
+                    }
+                    Vec3 center = Vec3.atCenterOf(pos);
+                    double dist = player.position().distanceTo(center);
+                    if (dist > 7.0) {
+                        sendActionResult(requestId, false, "Container at (" + pos.getX() + ", " + pos.getY() + ", " + pos.getZ() + ") is too far (" + String.format(Locale.ROOT, "%.1f", dist) + "m > 7.0m). Move closer with mc_go_to first.", null, "OUT_OF_RANGE");
+                        return;
+                    }
+                    ContainerAccess container = resolveContainer(level, pos);
+                    if (container == null) {
+                        String blockId = BuiltInRegistries.BLOCK.getKey(level.getBlockState(pos).getBlock()).toString();
+                        sendActionResult(requestId, false, "Block " + blockId + " at (" + pos.getX() + ", " + pos.getY() + ", " + pos.getZ() + ") is not a readable container.", null, "NOT_A_CONTAINER");
+                        return;
+                    }
+                    if (player instanceof GeminiBotPlayer bot) bot.lookAtPos(center);
+                    player.swing(InteractionHand.MAIN_HAND, true);
+                    if (container.vanillaContainer != null) container.vanillaContainer.startOpen(player);
+                    JsonObject summary = readContainerSummary(container.handler);
+                    if (container.vanillaContainer != null) container.vanillaContainer.stopOpen(player);
+
+                    String blockId = BuiltInRegistries.BLOCK.getKey(level.getBlockState(pos).getBlock()).toString();
+                    JsonObject data = new JsonObject();
+                    data.addProperty("block", blockId);
+                    JsonObject posObj = new JsonObject();
+                    posObj.addProperty("x", pos.getX());
+                    posObj.addProperty("y", pos.getY());
+                    posObj.addProperty("z", pos.getZ());
+                    data.add("pos", posObj);
+                    data.addProperty("totalSlots", summary.get("totalSlots").getAsInt());
+                    data.addProperty("usedSlots", summary.get("usedSlots").getAsInt());
+                    data.add("items", summary.getAsJsonArray("items"));
+                    sendActionResult(
+                            requestId,
+                            true,
+                            "Inspected " + blockId + " at (" + pos.getX() + ", " + pos.getY() + ", " + pos.getZ() + "): " + summary.get("summary").getAsString(),
+                            data,
+                            null
+                    );
+                }
+                case "mc_chest_transfer" -> {
+                    String action = getStr(args, "action", "").toLowerCase(Locale.ROOT);
+                    String itemFilter = getStr(args, "itemName", getStr(args, "name", "")).toLowerCase(Locale.ROOT).trim();
+                    if (!"deposit".equals(action) && !"withdraw".equals(action)) {
+                        sendActionResult(requestId, false, "action must be 'deposit' or 'withdraw'.", null, "INVALID_ARGS");
+                        return;
+                    }
+                    if (itemFilter.isEmpty()) {
+                        sendActionResult(requestId, false, "itemName is required.", null, "INVALID_ARGS");
+                        return;
+                    }
+                    boolean matchAll = "all".equals(itemFilter) || "*".equals(itemFilter);
+                    int maxCount = (int) Math.max(1, getNum(args, "count", matchAll ? 2304 : 64));
+
+                    ServerLevel level = player.serverLevel();
+                    BlockPos pos;
+                    if (args.has("x") && args.has("y") && args.has("z")) {
+                        pos = new BlockPos(
+                                (int) Math.floor(getNum(args, "x", 0)),
+                                (int) Math.floor(getNum(args, "y", 0)),
+                                (int) Math.floor(getNum(args, "z", 0))
+                        );
+                    } else {
+                        pos = findNearestContainer(level, player.blockPosition(), 16);
+                        if (pos == null) {
+                            sendActionResult(requestId, false, "No chest or container found within 16m.", null, "BLOCK_NOT_FOUND");
+                            return;
+                        }
+                    }
+                    Vec3 center = Vec3.atCenterOf(pos);
+                    double dist = player.position().distanceTo(center);
+                    if (dist > 7.0) {
+                        sendActionResult(requestId, false, "Container at (" + pos.getX() + ", " + pos.getY() + ", " + pos.getZ() + ") is too far (" + String.format(Locale.ROOT, "%.1f", dist) + "m > 7.0m). Move closer with mc_go_to first.", null, "OUT_OF_RANGE");
+                        return;
+                    }
+                    ContainerAccess container = resolveContainer(level, pos);
+                    if (container == null) {
+                        sendActionResult(requestId, false, "Target block at (" + pos.getX() + ", " + pos.getY() + ", " + pos.getZ() + ") is not a container.", null, "NOT_A_CONTAINER");
+                        return;
+                    }
+
+                    if (player instanceof GeminiBotPlayer bot) bot.lookAtPos(center);
+                    player.swing(InteractionHand.MAIN_HAND, true);
+                    if (container.vanillaContainer != null) container.vanillaContainer.startOpen(player);
+
+                    int moved = 0;
+                    int remaining = maxCount;
+                    Inventory inv = player.getInventory();
+                    if ("deposit".equals(action)) {
+                        for (int i = 0; i < inv.items.size() && remaining > 0; i++) {
+                            ItemStack st = inv.items.get(i);
+                            if (st.isEmpty()) continue;
+                            if (!matchAll && !matchesItemFilter(st, itemFilter)) continue;
+                            int take = Math.min(remaining, st.getCount());
+                            ItemStack toInsert = st.copyWithCount(take);
+                            ItemStack leftover = ItemHandlerHelper.insertItemStacked(container.handler, toInsert, false);
+                            int inserted = take - leftover.getCount();
+                            if (inserted > 0) {
+                                st.shrink(inserted);
+                                moved += inserted;
+                                remaining -= inserted;
+                            }
+                        }
+                    } else {
+                        int slots = container.handler.getSlots();
+                        for (int i = 0; i < slots && remaining > 0; i++) {
+                            ItemStack st = container.handler.getStackInSlot(i);
+                            if (st.isEmpty()) continue;
+                            if (!matchAll && !matchesItemFilter(st, itemFilter)) continue;
+                            int want = Math.min(remaining, st.getCount());
+                            ItemStack extracted = container.handler.extractItem(i, want, false);
+                            if (extracted.isEmpty()) continue;
+                            int extractedCount = extracted.getCount();
+                            ItemStack toAdd = extracted.copy();
+                            inv.add(toAdd);
+                            int kept = extractedCount - toAdd.getCount();
+                            if (!toAdd.isEmpty()) {
+                                // Inventory full: put remainder back so nothing is lost
+                                ItemHandlerHelper.insertItemStacked(container.handler, toAdd, false);
+                            }
+                            if (kept > 0) {
+                                moved += kept;
+                                remaining -= kept;
+                            }
+                            if (!toAdd.isEmpty()) {
+                                break;
+                            }
+                        }
+                    }
+                    if (container.blockEntity != null) container.blockEntity.setChanged();
+                    if (container.vanillaContainer != null) container.vanillaContainer.stopOpen(player);
+
+                    if (moved == 0) {
+                        sendActionResult(
+                                requestId,
+                                false,
+                                "Could not " + action + " '" + itemFilter + "' at (" + pos.getX() + ", " + pos.getY() + ", " + pos.getZ() + ") (item not found or target full).",
+                                null,
+                                "TRANSFER_NONE"
+                        );
+                        return;
+                    }
+                    JsonObject data = new JsonObject();
+                    data.addProperty("action", action);
+                    data.addProperty("itemName", itemFilter);
+                    data.addProperty("moved", moved);
+                    JsonObject posObj = new JsonObject();
+                    posObj.addProperty("x", pos.getX());
+                    posObj.addProperty("y", pos.getY());
+                    posObj.addProperty("z", pos.getZ());
+                    data.add("pos", posObj);
+                    sendActionResult(
+                            requestId,
+                            true,
+                            ("deposit".equals(action) ? "Deposited " : "Withdrew ") + moved + "x '" + itemFilter + "' " + ("deposit".equals(action) ? "into" : "from") + " container at (" + pos.getX() + ", " + pos.getY() + ", " + pos.getZ() + ").",
+                            data,
+                            null
+                    );
+                }
+                case "mc_wake_up" -> {
+                    if (player.isSleeping()) {
+                        player.stopSleeping();
+                        sendActionResult(requestId, true, "Woke up from bed.", null, null);
+                    } else {
+                        sendActionResult(requestId, true, "Bot is already awake.", null, null);
+                    }
+                }
+                case "mc_mount" -> {
+                    String targetFilter = getStr(args, "entityName", getStr(args, "name", "")).toLowerCase(Locale.ROOT);
+                    double radius = Math.max(2, Math.min(16, getNum(args, "radius", 8)));
+                    List<Entity> list = player.serverLevel().getEntitiesOfClass(
+                            Entity.class,
+                            player.getBoundingBox().inflate(radius),
+                            e -> e != player && e.isAlive() && !e.isPassenger()
+                    );
+                    list.sort(Comparator.comparingDouble(e -> e.distanceToSqr(player)));
+                    Entity target = null;
+                    for (Entity e : list) {
+                        String id = BuiltInRegistries.ENTITY_TYPE.getKey(e.getType()).toString().toLowerCase(Locale.ROOT);
+                        String nm = e.getName().getString().toLowerCase(Locale.ROOT);
+                        if (targetFilter.isEmpty() || id.contains(targetFilter) || nm.contains(targetFilter)) {
+                            target = e;
+                            break;
+                        }
+                    }
+                    if (target == null) {
+                        sendActionResult(requestId, false, "No mountable entity found within " + (int) radius + "m.", null, "NOT_FOUND");
+                        return;
+                    }
+                    boolean mounted = player.startRiding(target, true);
+                    sendActionResult(requestId, mounted, mounted ? "Mounted " + target.getName().getString() + "." : "Could not mount " + target.getName().getString() + ".", null, mounted ? null : "MOUNT_FAILED");
+                }
+                case "mc_dismount" -> {
+                    if (player.isPassenger()) {
+                        player.stopRiding();
+                        sendActionResult(requestId, true, "Dismounted.", null, null);
+                    } else {
+                        sendActionResult(requestId, true, "Bot is not riding anything.", null, null);
+                    }
+                }
+                case "mc_pickup_items" -> {
+                    double radius = Math.max(2, Math.min(24, getNum(args, "radius", 12)));
+                    List<ItemEntity> drops = player.serverLevel().getEntitiesOfClass(
+                            ItemEntity.class,
+                            player.getBoundingBox().inflate(radius),
+                            e -> e.isAlive() && !e.getItem().isEmpty()
+                    );
+                    int pickedStacks = 0;
+                    int pickedCount = 0;
+                    for (ItemEntity itemEnt : drops) {
+                        ItemStack stack = itemEnt.getItem();
+                        int before = stack.getCount();
+                        if (player.getInventory().add(stack)) {
+                            pickedStacks++;
+                            pickedCount += before;
+                            itemEnt.discard();
+                        } else if (stack.getCount() < before) {
+                            pickedStacks++;
+                            pickedCount += (before - stack.getCount());
+                        }
+                    }
+                    sendActionResult(
+                            requestId,
+                            true,
+                            pickedCount > 0 ? "Picked up " + pickedCount + " item(s) (" + pickedStacks + " stack(s)) within " + (int) radius + "m." : "No dropped items found within " + (int) radius + "m.",
+                            null,
+                            null
+                    );
+                }
+                case "mc_give_item" -> {
+                    String targetPlayerName = getStr(args, "playerName", getStr(args, "player", ""));
+                    String itemFilter = getStr(args, "itemName", getStr(args, "name", "")).toLowerCase(Locale.ROOT);
+                    int count = (int) Math.max(1, getNum(args, "count", 1));
+                    ServerPlayer recipient = findPlayerFuzzy(server, targetPlayerName);
+                    if (recipient == null) {
+                        sendActionResult(requestId, false, "Player '" + targetPlayerName + "' not found online.", null, "PLAYER_NOT_FOUND");
+                        return;
+                    }
+                    int slot = findInventorySlot(player.getInventory(), itemFilter, false);
+                    if (slot < 0) {
+                        sendActionResult(requestId, false, "Item '" + itemFilter + "' not found in inventory.", null, "ITEM_NOT_FOUND");
+                        return;
+                    }
+                    double dist = player.position().distanceTo(recipient.position());
+                    if (dist > 8.0) {
+                        sendActionResult(requestId, false, "Player " + recipient.getName().getString() + " is too far (" + String.format(Locale.ROOT, "%.1f", dist) + "m > 8.0m). Move closer with mc_go_to_player first.", null, "OUT_OF_RANGE");
+                        return;
+                    }
+                    if (player instanceof GeminiBotPlayer bot) bot.lookAtPos(recipient.getEyePosition());
+                    ItemStack stack = player.getInventory().getItem(slot);
+                    ItemStack toGive = stack.split(Math.min(count, stack.getCount()));
+                    String givenId = BuiltInRegistries.ITEM.getKey(toGive.getItem()).toString();
+                    int givenCount = toGive.getCount();
+                    if (!recipient.getInventory().add(toGive)) {
+                        player.drop(toGive, false, true);
+                    }
+                    player.swing(InteractionHand.MAIN_HAND, true);
+                    sendActionResult(requestId, true, "Gave " + givenCount + "x " + givenId + " to " + recipient.getName().getString() + ".", null, null);
+                }
+                case "mc_farm_crops" -> {
+                    int radius = (int) Math.max(3, Math.min(24, getNum(args, "radius", 10)));
+                    boolean replant = !args.has("replant") || args.get("replant").getAsBoolean();
+                    ServerLevel level = player.serverLevel();
+                    BlockPos origin = player.blockPosition();
+                    int harvested = 0;
+                    int replanted = 0;
+                    for (int dx = -radius; dx <= radius; dx++) {
+                        for (int dz = -radius; dz <= radius; dz++) {
+                            for (int dy = -2; dy <= 2; dy++) {
+                                BlockPos bp = origin.offset(dx, dy, dz);
+                                BlockState st = level.getBlockState(bp);
+                                if (st.getBlock() instanceof CropBlock crop && crop.isMaxAge(st)) {
+                                    List<ItemStack> drops = net.minecraft.world.level.block.Block.getDrops(st, level, bp, level.getBlockEntity(bp), player, player.getMainHandItem());
+                                    level.destroyBlock(bp, false, player);
+                                    harvested++;
+                                    boolean seeded = false;
+                                    for (ItemStack d : drops) {
+                                        if (replant && !seeded && !d.isEmpty()) {
+                                            // Consume one seed/crop drop to replant cleanly
+                                            d.shrink(1);
+                                            level.setBlock(bp, crop.getStateForAge(0), 3);
+                                            replanted++;
+                                            seeded = true;
+                                        }
+                                        if (!d.isEmpty()) {
+                                            if (!player.getInventory().add(d)) {
+                                                player.drop(d, false, true);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (harvested > 0) player.swing(InteractionHand.MAIN_HAND, true);
+                    sendActionResult(
+                            requestId,
+                            harvested > 0,
+                            harvested > 0 ? "Harvested " + harvested + " mature crop(s)" + (replant ? " and replanted " + replanted + "." : ".") : "No mature crops found within " + radius + "m.",
+                            null,
+                            harvested > 0 ? null : "NOT_FOUND"
+                    );
+                }
+                case "mc_breed_animals" -> {
+                    String animalFilter = getStr(args, "animalName", getStr(args, "name", "")).toLowerCase(Locale.ROOT);
+                    double radius = Math.max(4, Math.min(24, getNum(args, "radius", 12)));
+                    List<Animal> animals = player.serverLevel().getEntitiesOfClass(
+                            Animal.class,
+                            player.getBoundingBox().inflate(radius),
+                            a -> a.isAlive() && !a.isBaby() && a.canFallInLove()
+                    );
+                    int fed = 0;
+                    for (Animal animal : animals) {
+                        String id = BuiltInRegistries.ENTITY_TYPE.getKey(animal.getType()).toString().toLowerCase(Locale.ROOT);
+                        String nm = animal.getName().getString().toLowerCase(Locale.ROOT);
+                        if (!animalFilter.isEmpty() && !id.contains(animalFilter) && !nm.contains(animalFilter)) continue;
+                        int foodSlot = -1;
+                        Inventory inv = player.getInventory();
+                        for (int i = 0; i < inv.items.size(); i++) {
+                            ItemStack st = inv.items.get(i);
+                            if (!st.isEmpty() && animal.isFood(st)) {
+                                foodSlot = i;
+                                break;
+                            }
+                        }
+                        if (foodSlot >= 0) {
+                            swapToMainHand(player, foodSlot);
+                            if (player instanceof GeminiBotPlayer bot) bot.lookAtPos(animal.getEyePosition());
+                            InteractionResult res = player.interactOn(animal, InteractionHand.MAIN_HAND);
+                            if (res.consumesAction()) {
+                                player.swing(InteractionHand.MAIN_HAND, true);
+                                fed++;
+                            }
+                        }
+                    }
+                    sendActionResult(
+                            requestId,
+                            fed > 0,
+                            fed > 0 ? "Fed " + fed + " animal(s) for breeding." : "No breedable matching animals with available food found within " + (int) radius + "m.",
+                            null,
+                            fed > 0 ? null : "BREED_NONE"
+                    );
+                }
+                case "mc_list_craftable" -> {
+                    ServerLevel level = player.serverLevel();
+                    boolean hasTable = findNearestMatchingBlock(level, player.blockPosition(), "crafting_table", 6) != null;
+                    JsonArray craftable = new JsonArray();
+                    int limit = 40;
+                    for (RecipeHolder<CraftingRecipe> holder : level.getRecipeManager().getAllRecipesFor(RecipeType.CRAFTING)) {
+                        CraftingRecipe recipe = holder.value();
+                        if (!hasTable && !recipe.canCraftInDimensions(2, 2)) continue;
+                        ItemStack out = recipe.getResultItem(level.registryAccess());
+                        if (out.isEmpty()) continue;
+                        if (canSatisfyIngredients(player.getInventory(), recipe.getIngredients())) {
+                            JsonObject row = new JsonObject();
+                            row.addProperty("item", BuiltInRegistries.ITEM.getKey(out.getItem()).toString());
+                            row.addProperty("count", out.getCount());
+                            row.addProperty("recipe", holder.id().toString());
+                            craftable.add(row);
+                            if (craftable.size() >= limit) break;
+                        }
+                    }
+                    JsonObject data = new JsonObject();
+                    data.addProperty("nearCraftingTable", hasTable);
+                    data.add("craftable", craftable);
+                    sendActionResult(requestId, true, "Found " + craftable.size() + " craftable recipe(s) (nearCraftingTable=" + hasTable + ").", data, null);
+                }
+                case "mc_craft" -> {
+                    String itemFilter = getStr(args, "itemName", getStr(args, "name", "")).toLowerCase(Locale.ROOT).trim();
+                    int times = (int) Math.max(1, Math.min(64, getNum(args, "count", 1)));
+                    if (itemFilter.isEmpty()) {
+                        sendActionResult(requestId, false, "itemName is required.", null, "INVALID_ARGS");
+                        return;
+                    }
+                    ServerLevel level = player.serverLevel();
+                    boolean hasTable = findNearestMatchingBlock(level, player.blockPosition(), "crafting_table", 6) != null;
+                    RecipeHolder<CraftingRecipe> matched = null;
+                    boolean needsTable = false;
+                    for (RecipeHolder<CraftingRecipe> holder : level.getRecipeManager().getAllRecipesFor(RecipeType.CRAFTING)) {
+                        CraftingRecipe recipe = holder.value();
+                        ItemStack out = recipe.getResultItem(level.registryAccess());
+                        if (out.isEmpty()) continue;
+                        if (!matchesItemFilter(out, itemFilter)) continue;
+                        if (!recipe.canCraftInDimensions(2, 2) && !hasTable) {
+                            needsTable = true;
+                            continue;
+                        }
+                        if (canSatisfyIngredients(player.getInventory(), recipe.getIngredients())) {
+                            matched = holder;
+                            break;
+                        }
+                    }
+                    if (matched == null) {
+                        String msg = needsTable
+                                ? "Recipe for '" + itemFilter + "' requires a crafting_table within 6m."
+                                : "Cannot craft '" + itemFilter + "' (no matching recipe or missing ingredients in inventory).";
+                        sendActionResult(requestId, false, msg, null, "CRAFT_FAILED");
+                        return;
+                    }
+                    CraftingRecipe recipe = matched.value();
+                    int craftedBatches = 0;
+                    int totalOutput = 0;
+                    ItemStack sampleOut = recipe.getResultItem(level.registryAccess());
+                    String outId = BuiltInRegistries.ITEM.getKey(sampleOut.getItem()).toString();
+                    for (int t = 0; t < times; t++) {
+                        if (!consumeIngredients(player.getInventory(), recipe.getIngredients())) break;
+                        ItemStack produced = sampleOut.copy();
+                        totalOutput += produced.getCount();
+                        if (!player.getInventory().add(produced)) {
+                            player.drop(produced, false, true);
+                        }
+                        craftedBatches++;
+                    }
+                    player.swing(InteractionHand.MAIN_HAND, true);
+                    sendActionResult(requestId, craftedBatches > 0, "Crafted " + totalOutput + "x " + outId + " (" + craftedBatches + " batch(es), recipe=" + matched.id() + ").", null, craftedBatches > 0 ? null : "CRAFT_FAILED");
+                }
+                case "mc_get_block_nbt" -> {
+                    if (!args.has("x") || !args.has("y") || !args.has("z")) {
+                        sendActionResult(requestId, false, "Coordinates (x, y, z) are required.", null, "INVALID_ARGS");
+                        return;
+                    }
+                    int bx = (int) Math.floor(getNum(args, "x", 0));
+                    int by = (int) Math.floor(getNum(args, "y", 0));
+                    int bz = (int) Math.floor(getNum(args, "z", 0));
+                    BlockPos pos = new BlockPos(bx, by, bz);
+                    ServerLevel level = player.serverLevel();
+                    BlockState state = level.getBlockState(pos);
+                    String blockId = BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString();
+                    JsonObject data = new JsonObject();
+                    data.addProperty("block", blockId);
+                    JsonObject props = new JsonObject();
+                    for (var entry : state.getValues().entrySet()) {
+                        props.addProperty(entry.getKey().getName(), String.valueOf(entry.getValue()));
+                    }
+                    data.add("properties", props);
+                    BlockEntity be = level.getBlockEntity(pos);
+                    if (be != null) {
+                        CompoundTag tag = be.saveWithFullMetadata(level.registryAccess());
+                        String snbt = tag.toString();
+                        if (snbt.length() > 4000) snbt = snbt.substring(0, 4000) + "...(truncated)";
+                        data.addProperty("nbt", snbt);
+                    }
+                    JsonObject caps = inspectCapabilities(level, pos);
+                    data.add("capabilities", caps);
+                    sendActionResult(requestId, true, "Inspected block " + blockId + " at (" + bx + ", " + by + ", " + bz + ") " + caps.get("summary").getAsString(), data, null);
+                }
+                case "mc_mod_action" -> {
+                    String action = getStr(args, "action", "").toLowerCase(Locale.ROOT).trim();
+                    JsonObject params = args.has("params") && args.get("params").isJsonObject() ? args.getAsJsonObject("params") : new JsonObject();
+                    ServerLevel level = player.serverLevel();
+                    switch (action) {
+                        case "interact_entity", "right_click_entity" -> {
+                            String filter = getStr(params, "entityName", getStr(params, "name", "")).toLowerCase(Locale.ROOT);
+                            double radius = Math.max(2, Math.min(12, getNum(params, "radius", 6)));
+                            boolean sneak = params.has("sneak") && params.get("sneak").getAsBoolean();
+                            List<Entity> candidates = level.getEntitiesOfClass(
+                                    Entity.class,
+                                    player.getBoundingBox().inflate(radius),
+                                    e -> e != player && e.isAlive()
+                            );
+                            candidates.sort(Comparator.comparingDouble(e -> e.distanceToSqr(player)));
+                            Entity target = null;
+                            for (Entity e : candidates) {
+                                String id = BuiltInRegistries.ENTITY_TYPE.getKey(e.getType()).toString().toLowerCase(Locale.ROOT);
+                                String nm = e.getName().getString().toLowerCase(Locale.ROOT);
+                                if (filter.isEmpty() || id.contains(filter) || nm.contains(filter)) {
+                                    target = e;
+                                    break;
+                                }
+                            }
+                            if (target == null) {
+                                sendActionResult(requestId, false, "No entity matching '" + filter + "' found within " + (int) radius + "m.", null, "NOT_FOUND");
+                                return;
+                            }
+                            if (player instanceof GeminiBotPlayer bot) bot.lookAtPos(target.getEyePosition());
+                            boolean prevSneak = player.isShiftKeyDown();
+                            if (sneak) player.setShiftKeyDown(true);
+                            InteractionResult res;
+                            try {
+                                res = player.interactOn(target, InteractionHand.MAIN_HAND);
+                            } finally {
+                                if (sneak) player.setShiftKeyDown(prevSneak);
+                            }
+                            player.swing(InteractionHand.MAIN_HAND, true);
+                            if (player.containerMenu != player.inventoryMenu) player.closeContainer();
+                            String tid = BuiltInRegistries.ENTITY_TYPE.getKey(target.getType()).toString();
+                            sendActionResult(requestId, true, "Interacted with entity " + target.getName().getString() + " (" + tid + ", sneak=" + sneak + ") -> " + res.name(), null, null);
+                        }
+                        case "sneak_right_click_block" -> {
+                            if (!params.has("x") || !params.has("y") || !params.has("z")) {
+                                sendActionResult(requestId, false, "params.x, params.y, params.z are required.", null, "INVALID_ARGS");
+                                return;
+                            }
+                            BlockPos pos = new BlockPos((int) Math.floor(getNum(params, "x", 0)), (int) Math.floor(getNum(params, "y", 0)), (int) Math.floor(getNum(params, "z", 0)));
+                            Vec3 center = Vec3.atCenterOf(pos);
+                            if (player.position().distanceTo(center) > 6.5) {
+                                sendActionResult(requestId, false, "Block at (" + pos.getX() + ", " + pos.getY() + ", " + pos.getZ() + ") is too far (> 6.5m).", null, "OUT_OF_RANGE");
+                                return;
+                            }
+                            if (player instanceof GeminiBotPlayer bot) bot.lookAtPos(center);
+                            Direction face = Direction.getNearest(player.getX() - center.x, player.getEyeY() - center.y, player.getZ() - center.z);
+                            BlockHitResult hit = new BlockHitResult(center, face, pos, false);
+                            boolean prevSneak = player.isShiftKeyDown();
+                            player.setShiftKeyDown(true);
+                            InteractionResult res;
+                            try {
+                                res = player.gameMode.useItemOn(player, level, player.getMainHandItem(), InteractionHand.MAIN_HAND, hit);
+                            } finally {
+                                player.setShiftKeyDown(prevSneak);
+                            }
+                            player.swing(InteractionHand.MAIN_HAND, true);
+                            if (player.containerMenu != player.inventoryMenu) player.closeContainer();
+                            String blockId = BuiltInRegistries.BLOCK.getKey(level.getBlockState(pos).getBlock()).toString();
+                            sendActionResult(requestId, true, "Sneak-right-clicked " + blockId + " at (" + pos.getX() + ", " + pos.getY() + ", " + pos.getZ() + ") -> " + res.name(), null, null);
+                        }
+                        case "inspect_capabilities" -> {
+                            if (!params.has("x") || !params.has("y") || !params.has("z")) {
+                                sendActionResult(requestId, false, "params.x, params.y, params.z are required.", null, "INVALID_ARGS");
+                                return;
+                            }
+                            BlockPos pos = new BlockPos((int) Math.floor(getNum(params, "x", 0)), (int) Math.floor(getNum(params, "y", 0)), (int) Math.floor(getNum(params, "z", 0)));
+                            JsonObject caps = inspectCapabilities(level, pos);
+                            sendActionResult(requestId, true, "Capabilities at (" + pos.getX() + ", " + pos.getY() + ", " + pos.getZ() + "): " + caps.get("summary").getAsString(), caps, null);
+                        }
+                        default -> sendActionResult(
+                                requestId,
+                                false,
+                                "Unknown mc_mod_action '" + action + "'. Supported actions: interact_entity, sneak_right_click_block, inspect_capabilities.",
+                                null,
+                                "UNKNOWN_MOD_ACTION"
+                        );
+                    }
+                }
                 default -> sendActionResult(
                         requestId,
                         false,
-                        "Tool '" + tool + "' is not yet implemented in NeoForge ModBridge (supported: movement, mining, placing, combat, chat, scan, find_blocks, inventory, equip, eat, follow, guard).",
+                        "Tool '" + tool + "' is not yet implemented in NeoForge ModBridge (supported: movement, mining, placing, activate_block, use_held_item, inspect_chest, chest_transfer, craft, list_craftable, farm_crops, breed_animals, pickup_items, give_item, mount, dismount, wake_up, get_block_nbt, mod_action, combat, chat, scan, find_blocks, inventory, equip, eat, follow, guard).",
                         null,
                         "NOT_IMPLEMENTED"
                 );
@@ -1113,6 +1773,182 @@ public final class McGeminiNeoForgeBridge {
         player.getFoodData().eat(food);
         stack.shrink(1);
         return name;
+    }
+
+    private record ContainerAccess(IItemHandler handler, Container vanillaContainer, BlockEntity blockEntity) {}
+
+    private static ContainerAccess resolveContainer(ServerLevel level, BlockPos pos) {
+        BlockState state = level.getBlockState(pos);
+        BlockEntity be = level.getBlockEntity(pos);
+        if (state.getBlock() instanceof ChestBlock chestBlock) {
+            Container chestContainer = ChestBlock.getContainer(chestBlock, state, level, pos, true);
+            if (chestContainer != null) {
+                return new ContainerAccess(new InvWrapper(chestContainer), chestContainer, be);
+            }
+        }
+        if (be instanceof Container container) {
+            return new ContainerAccess(new InvWrapper(container), container, be);
+        }
+        IItemHandler cap = level.getCapability(Capabilities.ItemHandler.BLOCK, pos, null);
+        if (cap == null) {
+            cap = level.getCapability(Capabilities.ItemHandler.BLOCK, pos, Direction.UP);
+        }
+        if (cap != null) {
+            return new ContainerAccess(cap, null, be);
+        }
+        return null;
+    }
+
+    private static BlockPos findNearestContainer(ServerLevel level, BlockPos origin, int maxDist) {
+        BlockPos best = null;
+        double bestDistSq = Double.MAX_VALUE;
+        int dyRange = Math.min(maxDist, 8);
+        for (int r = 1; r <= maxDist; r++) {
+            for (int dx = -r; dx <= r; dx++) {
+                for (int dz = -r; dz <= r; dz++) {
+                    if (Math.abs(dx) != r && Math.abs(dz) != r) continue;
+                    for (int dy = -dyRange; dy <= dyRange; dy++) {
+                        BlockPos bp = origin.offset(dx, dy, dz);
+                        BlockState st = level.getBlockState(bp);
+                        if (st.isAir()) continue;
+                        if (resolveContainer(level, bp) != null) {
+                            double d2 = bp.distSqr(origin);
+                            if (d2 < bestDistSq) {
+                                bestDistSq = d2;
+                                best = bp.immutable();
+                            }
+                        }
+                    }
+                }
+            }
+            if (best != null) return best;
+        }
+        return null;
+    }
+
+    private static boolean matchesItemFilter(ItemStack stack, String filter) {
+        String key = BuiltInRegistries.ITEM.getKey(stack.getItem()).toString().toLowerCase(Locale.ROOT);
+        if (key.contains(filter)) return true;
+        String display = stack.getHoverName().getString().toLowerCase(Locale.ROOT);
+        return display.contains(filter);
+    }
+
+    private static JsonObject readContainerSummary(IItemHandler handler) {
+        int totalSlots = handler.getSlots();
+        int usedSlots = 0;
+        JsonArray items = new JsonArray();
+        Map<String, Integer> grouped = new HashMap<>();
+        for (int i = 0; i < totalSlots; i++) {
+            ItemStack st = handler.getStackInSlot(i);
+            if (st.isEmpty()) continue;
+            usedSlots++;
+            String id = BuiltInRegistries.ITEM.getKey(st.getItem()).toString();
+            JsonObject row = new JsonObject();
+            row.addProperty("slot", i);
+            row.addProperty("item", id);
+            row.addProperty("name", st.getHoverName().getString());
+            row.addProperty("count", st.getCount());
+            items.add(row);
+            grouped.merge(id, st.getCount(), Integer::sum);
+        }
+        StringBuilder sb = new StringBuilder();
+        if (usedSlots == 0) {
+            sb.append("empty (0/").append(totalSlots).append(" slots)");
+        } else {
+            sb.append(usedSlots).append("/").append(totalSlots).append(" slots used: ");
+            int shown = 0;
+            for (Map.Entry<String, Integer> entry : grouped.entrySet()) {
+                if (shown > 0) sb.append(", ");
+                sb.append(entry.getKey().replace("minecraft:", "")).append(" x").append(entry.getValue());
+                if (++shown >= 12) {
+                    if (grouped.size() > 12) sb.append(", ... (+").append(grouped.size() - 12).append(" more)");
+                    break;
+                }
+            }
+        }
+        JsonObject out = new JsonObject();
+        out.addProperty("totalSlots", totalSlots);
+        out.addProperty("usedSlots", usedSlots);
+        out.add("items", items);
+        out.addProperty("summary", sb.toString());
+        return out;
+    }
+
+    private static boolean canSatisfyIngredients(Inventory inv, List<Ingredient> ingredients) {
+        int[] used = new int[inv.items.size()];
+        for (Ingredient ing : ingredients) {
+            if (ing.isEmpty()) continue;
+            boolean found = false;
+            for (int i = 0; i < inv.items.size(); i++) {
+                ItemStack st = inv.items.get(i);
+                if (st.isEmpty() || st.getCount() - used[i] <= 0) continue;
+                if (ing.test(st)) {
+                    used[i]++;
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) return false;
+        }
+        return true;
+    }
+
+    private static boolean consumeIngredients(Inventory inv, List<Ingredient> ingredients) {
+        if (!canSatisfyIngredients(inv, ingredients)) return false;
+        for (Ingredient ing : ingredients) {
+            if (ing.isEmpty()) continue;
+            for (int i = 0; i < inv.items.size(); i++) {
+                ItemStack st = inv.items.get(i);
+                if (st.isEmpty()) continue;
+                if (ing.test(st)) {
+                    st.shrink(1);
+                    break;
+                }
+            }
+        }
+        return true;
+    }
+
+    private static JsonObject inspectCapabilities(ServerLevel level, BlockPos pos) {
+        JsonObject caps = new JsonObject();
+        List<String> parts = new ArrayList<>();
+
+        ContainerAccess itemCap = resolveContainer(level, pos);
+        if (itemCap != null) {
+            JsonObject items = readContainerSummary(itemCap.handler);
+            caps.add("items", items);
+            parts.add("items=" + items.get("usedSlots").getAsInt() + "/" + items.get("totalSlots").getAsInt());
+        }
+
+        IFluidHandler fluidCap = level.getCapability(Capabilities.FluidHandler.BLOCK, pos, null);
+        if (fluidCap == null) fluidCap = level.getCapability(Capabilities.FluidHandler.BLOCK, pos, Direction.UP);
+        if (fluidCap != null) {
+            JsonArray tanks = new JsonArray();
+            for (int i = 0; i < fluidCap.getTanks(); i++) {
+                FluidStack fs = fluidCap.getFluidInTank(i);
+                JsonObject t = new JsonObject();
+                t.addProperty("tank", i);
+                t.addProperty("fluid", fs.isEmpty() ? "empty" : BuiltInRegistries.FLUID.getKey(fs.getFluid()).toString());
+                t.addProperty("amount", fs.getAmount());
+                t.addProperty("capacity", fluidCap.getTankCapacity(i));
+                tanks.add(t);
+            }
+            caps.add("fluids", tanks);
+            parts.add("fluidTanks=" + tanks.size());
+        }
+
+        IEnergyStorage energyCap = level.getCapability(Capabilities.EnergyStorage.BLOCK, pos, null);
+        if (energyCap == null) energyCap = level.getCapability(Capabilities.EnergyStorage.BLOCK, pos, Direction.UP);
+        if (energyCap != null) {
+            JsonObject e = new JsonObject();
+            e.addProperty("stored", energyCap.getEnergyStored());
+            e.addProperty("max", energyCap.getMaxEnergyStored());
+            caps.add("energy", e);
+            parts.add("energy=" + energyCap.getEnergyStored() + "/" + energyCap.getMaxEnergyStored() + "FE");
+        }
+
+        caps.addProperty("summary", parts.isEmpty() ? "[no item/fluid/energy capabilities]" : "[" + String.join(", ", parts) + "]");
+        return caps;
     }
 
     private static final class ActiveGoal {
