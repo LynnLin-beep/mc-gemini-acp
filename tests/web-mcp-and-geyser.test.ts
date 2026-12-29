@@ -203,7 +203,7 @@ describe('Streamable HTTP Remote/Web MCP & GeyserMC BE Support', () => {
       });
       await client1.connect(transport1);
       const { tools } = await client1.listTools();
-      expect(tools.length).toBe(56);
+      expect(tools.length).toBe(58);
 
       const callRes = await client1.callTool({
         name: 'mc_chat',

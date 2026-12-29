@@ -890,7 +890,7 @@ export const CONTROL_PANEL_HTML = `<!doctype html>
           </div>
 
           <div id="aiFeed" class="ai-feed">
-            <div class="ai-bubble bot">准备就绪～你可以直接在网页版 Gemini 通过上方 MCP 挂载全部 56 个工具并使用 Gems；也可以直接在下方发指令测试容器内 AI / 规划引擎！</div>
+            <div class="ai-bubble bot">准备就绪～你可以直接在网页版 Gemini 通过上方 MCP 挂载全部 58 个工具并使用 Gems；也可以直接在下方发指令测试容器内 AI / 规划引擎！</div>
           </div>
 
           <div class="chip-group" style="margin-top:10px">

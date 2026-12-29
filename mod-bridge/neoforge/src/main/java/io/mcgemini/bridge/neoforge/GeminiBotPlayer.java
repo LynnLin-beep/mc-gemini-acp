@@ -3,6 +3,8 @@ package io.mcgemini.bridge.neoforge;
 import com.mojang.authlib.GameProfile;
 import com.mojang.authlib.properties.Property;
 import io.netty.channel.embedded.EmbeddedChannel;
+import java.net.InetSocketAddress;
+import java.net.SocketAddress;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
@@ -358,10 +360,16 @@ public final class GeminiBotPlayer extends ServerPlayer {
      * mods never see a null channel or accumulate outbound packets.
      */
     private static final class BotConnection extends Connection {
+        private static final SocketAddress LOCAL_ADDR = new InetSocketAddress("127.0.0.1", 0);
         private volatile boolean disconnected = false;
 
         BotConnection() {
             super(PacketFlow.SERVERBOUND);
+        }
+
+        @Override
+        public SocketAddress getRemoteAddress() {
+            return LOCAL_ADDR;
         }
 
         @Override

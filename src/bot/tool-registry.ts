@@ -645,9 +645,14 @@ export const MC_TOOLS: RegisteredTool[] = [
     name: 'mc_mod_action',
     category: 'modpack',
     description:
-      'Invoke a universal modpack action exposed by the NeoForge Mod Bridge. Supported actions: interact_entity, sneak_right_click_block, inspect_capabilities, open_menu, inspect_menu, click_menu (pickup/quick_move/swap/throw), close_menu, search_recipes (all vanilla+mod RecipeTypes), find_by_tag (e.g. c:ores, c:chests, crops).',
+      'Invoke a universal or modpack-specific action on the NeoForge Mod Bridge. Universal: mod_summary, mod_search_items, inspect_entity, interact_entity, sneak_right_click_block, inspect_capabilities, open_menu, inspect_menu, click_menu, close_menu, search_recipes, find_by_tag. Modpack adapters: create_inspect_kinetic, create_crank, create_wrench, create_depot_transfer, ysm_status, ysm_set_model, ysm_play_anim, maid_list, maid_interact, maid_give, maid_take, cooking_scan, cooking_insert, cooking_take, cooking_cut, confluence_status, confluence_scan, confluence_interact, tacz_inspect, backpack_inspect, music_interact.',
     shape: {
-      action: z.string().min(1).describe('Custom action name exposed by the bridge mod.'),
+      action: z
+        .string()
+        .min(1)
+        .describe(
+          'Action name (e.g. "mod_summary", "create_inspect_kinetic", "ysm_set_model", "maid_list", "cooking_scan", "confluence_scan", "open_menu", "search_recipes").'
+        ),
       params: z.record(z.unknown()).optional().describe('Optional JSON parameters for the custom mod action.'),
     },
     handler: async (_ctrl, args) => ({
@@ -655,6 +660,61 @@ export const MC_TOOLS: RegisteredTool[] = [
       message: `Custom mod action "${args.action}" requires MC_BACKEND=mod_bridge with a connected Fabric/NeoForge companion mod.`,
       errorCode: 'MOD_BRIDGE_REQUIRED',
     }),
+  }),
+  defineTool({
+    name: 'mc_interact_entity',
+    category: 'modpack',
+    description:
+      'Right-click / interact with a nearby vanilla or modded entity (e.g. Touhou Little Maid, Confluence NPC, Villager, Hamster pet, Create seat, or mountable broom).',
+    shape: {
+      entityName: z.string().min(1).describe('Entity name or registry ID substring (e.g. "maid", "villager", "hamster").'),
+      sneak: z.boolean().optional().describe('If true, hold shift while interacting.'),
+    },
+    handler: async (ctrl, args) => {
+      const bot = ctrl.getBot();
+      if (!bot || !ctrl.isConnected()) {
+        return { ok: false, message: 'Minecraft bot is not connected.' };
+      }
+      const target = bot.nearestEntity(
+        (e) =>
+          (e.name ?? '').toLowerCase().includes(args.entityName.toLowerCase()) ||
+          (e.username ?? '').toLowerCase().includes(args.entityName.toLowerCase())
+      );
+      if (!target) {
+        return { ok: false, message: `No entity matching "${args.entityName}" nearby.`, errorCode: 'NOT_FOUND' };
+      }
+      await bot.activateEntity(target);
+      return { ok: true, message: `Interacted with entity ${target.name ?? target.username ?? 'unknown'}.` };
+    },
+  }),
+  defineTool({
+    name: 'mc_inspect_entity',
+    category: 'modpack',
+    description:
+      'Inspect a nearby vanilla or modded entity: health, position, held item, backpack/inventory, and mod NBT fields (Touhou Maid task/owner/affection, YSM model, NPC trades).',
+    shape: {
+      entityName: z.string().optional().describe('Optional entity name or registry ID substring (defaults to nearest entity).'),
+      radius: z.number().min(2).max(32).optional().describe('Search radius in blocks (default 16).'),
+    },
+    handler: async (ctrl, args) => {
+      const bot = ctrl.getBot();
+      if (!bot || !ctrl.isConnected()) {
+        return { ok: false, message: 'Minecraft bot is not connected.' };
+      }
+      const target = bot.nearestEntity((e) => {
+        if (!args.entityName) return e !== bot.entity;
+        const q = args.entityName.toLowerCase();
+        return (e.name ?? '').toLowerCase().includes(q) || (e.username ?? '').toLowerCase().includes(q);
+      });
+      if (!target) {
+        return { ok: false, message: 'No matching entity nearby.', errorCode: 'NOT_FOUND' };
+      }
+      return {
+        ok: true,
+        message: `Entity ${target.name ?? target.username ?? 'unknown'} at (${Math.round(target.position.x)}, ${Math.round(target.position.y)}, ${Math.round(target.position.z)}).`,
+        data: { name: target.name, username: target.username, type: target.type, position: target.position },
+      };
+    },
   }),
   defineTool({
     name: 'mc_get_block_nbt',

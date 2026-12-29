@@ -372,19 +372,18 @@ public final class McGeminiNeoForgeBridge {
             m.addProperty("version", info.getVersion().toString());
             mods.add(m);
         });
+        List<String> allActions = new ArrayList<>(List.of(
+                "interact_entity", "sneak_right_click_block", "inspect_capabilities",
+                "open_menu", "inspect_menu", "click_menu", "close_menu",
+                "search_recipes", "find_by_tag"
+        ));
+        allActions.addAll(List.of(ModpackAdapters.ADAPTER_ACTIONS));
         wsClient.sendJson(ProtocolModels.hello(
                 "neoforge",
                 SharedConstants.getCurrentVersion().getName(),
                 config.botUsername,
                 mods,
-                new String[]{
-                        "mc_chat", "mc_whisper", "mc_run_command", "mc_find_blocks", "mc_scan_blocks",
-                        "mc_nearby_entities", "mc_go_to", "mc_go_to_player", "mc_follow", "mc_follow_player",
-                        "mc_mine", "mc_collect_block", "mc_place_block", "mc_attack", "mc_combat",
-                        "mc_equip", "mc_equip_best_gear", "mc_eat", "mc_drop", "mc_look_at",
-                        "mc_jump", "mc_sneak", "mc_sleep", "mc_go_to_surface", "mc_get_inventory",
-                        "mc_set_mode", "mc_stop"
-                }
+                allActions.toArray(new String[0])
         ));
     }
 
@@ -840,8 +839,9 @@ public final class McGeminiNeoForgeBridge {
                     }
                 }
                 case "mc_attack", "mc_combat" -> {
-                    String targetName = getStr(args, "target", getStr(args, "name", "")).toLowerCase(Locale.ROOT);
-                    double radius = Math.max(2, Math.min(16, getNum(args, "radius", 8)));
+                    String targetName = getStr(args, "targetName", getStr(args, "target", getStr(args, "name", ""))).toLowerCase(Locale.ROOT);
+                    boolean anyHostile = targetName.isEmpty() || "hostile".equals(targetName) || "enemy".equals(targetName);
+                    double radius = Math.max(2, Math.min(16, getNum(args, "radius", 10)));
                     List<LivingEntity> candidates = player.serverLevel().getEntitiesOfClass(
                             LivingEntity.class,
                             player.getBoundingBox().inflate(radius),
@@ -852,7 +852,7 @@ public final class McGeminiNeoForgeBridge {
                     for (LivingEntity e : candidates) {
                         String id = BuiltInRegistries.ENTITY_TYPE.getKey(e.getType()).toString().toLowerCase(Locale.ROOT);
                         String nm = e.getName().getString().toLowerCase(Locale.ROOT);
-                        if (targetName.isEmpty() ? (e instanceof Enemy) : (id.contains(targetName) || nm.contains(targetName))) {
+                        if (anyHostile ? (e instanceof Enemy) : (id.contains(targetName) || nm.contains(targetName))) {
                             target = e;
                             break;
                         }
@@ -932,7 +932,8 @@ public final class McGeminiNeoForgeBridge {
                             this.modeGuardRadius = Math.max(4.0, getNum(args, "guardRadius", 12.0));
                         }
                         case "follow" -> {
-                            this.modeFollowTarget = enabled ? getStr(args, "target", this.modeFollowTarget) : null;
+                            String tgt = getStr(args, "targetPlayer", getStr(args, "target", this.modeFollowTarget));
+                            this.modeFollowTarget = enabled ? tgt : null;
                         }
                         default -> {
                             // accept other modes gracefully
@@ -1766,19 +1767,243 @@ public final class McGeminiNeoForgeBridge {
                             data.add("blocks", arr);
                             sendActionResult(requestId, true, "Found " + arr.size() + " block(s) matching tag '" + tagFilter + "' within " + radius + "m.", data, null);
                         }
-                        default -> sendActionResult(
-                                requestId,
-                                false,
-                                "Unknown mc_mod_action '" + action + "'. Supported actions: interact_entity, sneak_right_click_block, inspect_capabilities, open_menu, inspect_menu, click_menu, close_menu, search_recipes, find_by_tag.",
-                                null,
-                                "UNKNOWN_MOD_ACTION"
-                        );
+                        default -> {
+                            ModpackAdapters.AdapterResult adapterRes = ModpackAdapters.dispatchModAction(server, player, action, params);
+                            if (adapterRes != null) {
+                                sendActionResult(requestId, adapterRes.ok(), adapterRes.message(), adapterRes.data(), adapterRes.errorCode());
+                            } else {
+                                sendActionResult(
+                                        requestId,
+                                        false,
+                                        "Unknown mc_mod_action '" + action + "'. Call mc_mod_action(action='mod_summary') to list all available universal & modpack actions.",
+                                        null,
+                                        "UNKNOWN_MOD_ACTION"
+                                );
+                            }
+                        }
                     }
+                }
+                case "mc_interact_entity" -> {
+                    String filter = getStr(args, "entityName", getStr(args, "name", "")).toLowerCase(Locale.ROOT);
+                    boolean sneak = args.has("sneak") && args.get("sneak").getAsBoolean();
+                    List<Entity> ents = player.serverLevel().getEntities(player, player.getBoundingBox().inflate(12), e -> e != player && e.isAlive());
+                    ents.sort(Comparator.comparingDouble(e -> e.distanceToSqr(player)));
+                    Entity target = null;
+                    for (Entity e : ents) {
+                        String id = BuiltInRegistries.ENTITY_TYPE.getKey(e.getType()).toString().toLowerCase(Locale.ROOT);
+                        if (filter.isEmpty() || id.contains(filter) || e.getName().getString().toLowerCase(Locale.ROOT).contains(filter)) {
+                            target = e;
+                            break;
+                        }
+                    }
+                    if (target == null) {
+                        sendActionResult(requestId, false, "No entity matching '" + filter + "' found within 12m.", null, "NOT_FOUND");
+                        return;
+                    }
+                    if (player instanceof GeminiBotPlayer bot) bot.lookAtPos(target.getEyePosition());
+                    boolean prevSneak = player.isShiftKeyDown();
+                    if (sneak) player.setShiftKeyDown(true);
+                    InteractionResult res;
+                    try {
+                        res = player.interactOn(target, InteractionHand.MAIN_HAND);
+                    } finally {
+                        if (sneak) player.setShiftKeyDown(prevSneak);
+                    }
+                    player.swing(InteractionHand.MAIN_HAND, true);
+                    if (player.containerMenu != player.inventoryMenu) player.closeContainer();
+                    sendActionResult(requestId, true, "Interacted with " + target.getName().getString() + " -> " + res.name(), ModpackAdapters.inspectEntity(target), null);
+                }
+                case "mc_inspect_entity" -> {
+                    ModpackAdapters.AdapterResult res = ModpackAdapters.actionInspectEntity(player, args);
+                    sendActionResult(requestId, res.ok(), res.message(), res.data(), res.errorCode());
+                }
+                case "mc_trade_villager" -> {
+                    Integer tradeIndex = args.has("tradeIndex") && !args.get("tradeIndex").isJsonNull() ? (int) getNum(args, "tradeIndex", 0) : null;
+                    int count = (int) Math.max(1, Math.min(16, getNum(args, "count", 1)));
+                    ModpackAdapters.AdapterResult res = ModpackAdapters.tradeNearestMerchant(player, tradeIndex, count);
+                    sendActionResult(requestId, res.ok(), res.message(), res.data(), res.errorCode());
+                }
+                case "mc_smelt" -> {
+                    String inputName = getStr(args, "inputName", "");
+                    String fuelName = getStr(args, "fuelName", "coal");
+                    int count = (int) Math.max(1, getNum(args, "count", 1));
+                    ServerLevel level = player.serverLevel();
+                    BlockPos furnace = findNearestMatchingBlock(level, player.blockPosition(), "furnace", 16);
+                    if (furnace == null) furnace = findNearestMatchingBlock(level, player.blockPosition(), "smoker", 16);
+                    if (furnace == null) furnace = findNearestMatchingBlock(level, player.blockPosition(), "stove", 16);
+                    if (furnace == null) {
+                        sendActionResult(requestId, false, "No furnace/smoker/blast_furnace/stove found within 16m.", null, "BLOCK_NOT_FOUND");
+                        return;
+                    }
+                    ModpackAdapters.AdapterResult rIn = ModpackAdapters.transferWithBlockHandler(player, furnace, "deposit", inputName, count);
+                    ModpackAdapters.transferWithBlockHandler(player, furnace, "deposit", fuelName, Math.max(1, (count + 3) / 4));
+                    sendActionResult(requestId, rIn.ok(), rIn.message(), rIn.data(), rIn.errorCode());
+                }
+                case "mc_store_shared" -> {
+                    int radius = (int) Math.max(4, Math.min(32, getNum(args, "radius", 24)));
+                    BlockPos chest = findNearestContainer(player.serverLevel(), player.blockPosition(), radius);
+                    if (chest == null) {
+                        sendActionResult(requestId, false, "No chest/barrel/container found within " + radius + "m.", null, "BLOCK_NOT_FOUND");
+                        return;
+                    }
+                    ModpackAdapters.AdapterResult res = ModpackAdapters.transferWithBlockHandler(player, chest, "deposit", "", 64);
+                    sendActionResult(requestId, res.ok(), res.message(), res.data(), res.errorCode());
+                }
+                case "mc_go_to_entity" -> {
+                    String entFilter = getStr(args, "entityName", "").toLowerCase(Locale.ROOT);
+                    double range = Math.max(1.5, getNum(args, "range", 2.5));
+                    List<Entity> ents = player.serverLevel().getEntities(player, player.getBoundingBox().inflate(32), e -> e != player && e.isAlive());
+                    ents.sort(Comparator.comparingDouble(e -> e.distanceToSqr(player)));
+                    Entity target = null;
+                    for (Entity e : ents) {
+                        String id = BuiltInRegistries.ENTITY_TYPE.getKey(e.getType()).toString().toLowerCase(Locale.ROOT);
+                        if (entFilter.isEmpty() || id.contains(entFilter) || e.getName().getString().toLowerCase(Locale.ROOT).contains(entFilter)) {
+                            target = e;
+                            break;
+                        }
+                    }
+                    if (target == null) {
+                        sendActionResult(requestId, false, "No entity matching '" + entFilter + "' found within 32m.", null, "NOT_FOUND");
+                        return;
+                    }
+                    this.activeGoal = ActiveGoal.goTo(requestId, target.position(), range);
+                }
+                case "mc_flee" -> {
+                    double dist = Math.max(5, Math.min(32, getNum(args, "distance", 14)));
+                    LivingEntity threat = findNearestHostile(player.serverLevel(), player.position(), 24);
+                    Vec3 away;
+                    if (threat != null) {
+                        Vec3 diff = player.position().subtract(threat.position());
+                        double len = Math.max(0.1, Math.hypot(diff.x, diff.z));
+                        away = new Vec3(player.getX() + (diff.x / len) * dist, player.getY(), player.getZ() + (diff.z / len) * dist);
+                    } else {
+                        away = new Vec3(player.getX() + dist, player.getY(), player.getZ());
+                    }
+                    this.activeGoal = ActiveGoal.goTo(requestId, away, 2.5);
+                }
+                case "mc_wander" -> {
+                    double radius = Math.max(3, Math.min(32, getNum(args, "radius", 12)));
+                    double angle = Math.random() * Math.PI * 2.0;
+                    double r = 3.0 + Math.random() * Math.max(1.0, radius - 3.0);
+                    int tx = (int) Math.round(player.getX() + Math.cos(angle) * r);
+                    int tz = (int) Math.round(player.getZ() + Math.sin(angle) * r);
+                    int ty = player.serverLevel().getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING, tx, tz);
+                    this.activeGoal = ActiveGoal.goTo(requestId, new Vec3(tx + 0.5, ty, tz + 0.5), 2.5);
+                }
+                case "mc_control" -> {
+                    String act = getStr(args, "action", "jump");
+                    switch (act) {
+                        case "jump" -> { if (player.onGround()) player.jumpFromGround(); }
+                        case "sneak" -> player.setShiftKeyDown(!player.isShiftKeyDown());
+                        case "sprint" -> player.setSprinting(true);
+                        case "swing_arm" -> player.swing(InteractionHand.MAIN_HAND, true);
+                        default -> {
+                            Vec3 look = player.getLookAngle();
+                            double mult = "back".equals(act) ? -0.45 : 0.45;
+                            player.setDeltaMovement(look.x * mult, player.getDeltaMovement().y, look.z * mult);
+                        }
+                    }
+                    sendActionResult(requestId, true, "Performed control action: " + act, null, null);
+                }
+                case "mc_dig_area" -> {
+                    int x1 = (int) Math.floor(getNum(args, "x1", 0)), y1 = (int) Math.floor(getNum(args, "y1", 0)), z1 = (int) Math.floor(getNum(args, "z1", 0));
+                    int x2 = (int) Math.floor(getNum(args, "x2", 0)), y2 = (int) Math.floor(getNum(args, "y2", 0)), z2 = (int) Math.floor(getNum(args, "z2", 0));
+                    int minX = Math.min(x1, x2), maxX = Math.max(x1, x2);
+                    int minY = Math.min(y1, y2), maxY = Math.max(y1, y2);
+                    int minZ = Math.min(z1, z2), maxZ = Math.max(z1, z2);
+                    int broken = 0;
+                    outer:
+                    for (int y = maxY; y >= minY; y--) {
+                        for (int x = minX; x <= maxX; x++) {
+                            for (int z = minZ; z <= maxZ; z++) {
+                                BlockPos bp = new BlockPos(x, y, z);
+                                BlockState st = player.serverLevel().getBlockState(bp);
+                                if (st.isAir() || st.getDestroySpeed(player.serverLevel(), bp) < 0) continue;
+                                equipBestToolFor(player, st);
+                                if (player.gameMode.destroyBlock(bp)) broken++;
+                                if (broken >= 256) break outer;
+                            }
+                        }
+                    }
+                    sendActionResult(requestId, true, "Excavated " + broken + " block(s) in bounding box.", null, null);
+                }
+                case "mc_strip_mine" -> {
+                    String dirStr = getStr(args, "direction", "north").toLowerCase(Locale.ROOT);
+                    int length = (int) Math.max(1, Math.min(32, getNum(args, "length", 8)));
+                    Direction dir = switch (dirStr) {
+                        case "south" -> Direction.SOUTH;
+                        case "east" -> Direction.EAST;
+                        case "west" -> Direction.WEST;
+                        default -> Direction.NORTH;
+                    };
+                    BlockPos cur = player.blockPosition();
+                    int dug = 0;
+                    for (int i = 1; i <= length; i++) {
+                        BlockPos foot = cur.relative(dir, i);
+                        BlockPos head = foot.above();
+                        if (player.serverLevel().getFluidState(foot).isSource() || player.serverLevel().getFluidState(head).isSource()) break;
+                        for (BlockPos p : new BlockPos[]{foot, head}) {
+                            BlockState st = player.serverLevel().getBlockState(p);
+                            if (!st.isAir() && st.getDestroySpeed(player.serverLevel(), p) >= 0) {
+                                equipBestToolFor(player, st);
+                                if (player.gameMode.destroyBlock(p)) dug++;
+                            }
+                        }
+                    }
+                    sendActionResult(requestId, true, "Strip-mined " + dug + " block(s) heading " + dirStr + ".", null, null);
+                }
+                case "mc_build_structure" -> {
+                    String blueprint = getStr(args, "blueprint", "pillar");
+                    String material = getStr(args, "material", "cobblestone").toLowerCase(Locale.ROOT);
+                    int w = (int) Math.max(1, Math.min(11, getNum(args, "width", 5)));
+                    int h = (int) Math.max(1, Math.min(8, getNum(args, "height", 4)));
+                    int l = (int) Math.max(1, Math.min(15, getNum(args, "length", 5)));
+                    BlockPos origin = player.blockPosition().offset(2, 0, 2);
+                    if (args.has("origin") && args.get("origin").isJsonObject()) {
+                        JsonObject o = args.getAsJsonObject("origin");
+                        origin = new BlockPos((int) Math.floor(getNum(o, "x", origin.getX())), (int) Math.floor(getNum(o, "y", origin.getY())), (int) Math.floor(getNum(o, "z", origin.getZ())));
+                    }
+                    List<BlockPos> targets = new ArrayList<>();
+                    if ("pillar".equals(blueprint)) {
+                        for (int dy = 0; dy < h; dy++) targets.add(origin.offset(0, dy, 0));
+                    } else if ("wall".equals(blueprint)) {
+                        for (int dx = 0; dx < w; dx++) for (int dy = 0; dy < h; dy++) targets.add(origin.offset(dx, dy, 0));
+                    } else if ("floor".equals(blueprint) || "bridge".equals(blueprint)) {
+                        for (int dx = 0; dx < w; dx++) for (int dz = 0; dz < l; dz++) targets.add(origin.offset(dx, 0, dz));
+                    } else if ("shelter".equals(blueprint)) {
+                        for (int dx = 0; dx < w; dx++) {
+                            for (int dz = 0; dz < l; dz++) {
+                                for (int dy = 0; dy < h; dy++) {
+                                    boolean border = dx == 0 || dx == w - 1 || dz == 0 || dz == l - 1 || dy == h - 1;
+                                    boolean door = dx == w / 2 && dz == 0 && dy < 2;
+                                    if (border && !door) targets.add(origin.offset(dx, dy, dz));
+                                }
+                            }
+                        }
+                    } else if ("custom".equals(blueprint) && args.has("blocks") && args.get("blocks").isJsonArray()) {
+                        for (var el : args.getAsJsonArray("blocks")) {
+                            if (!el.isJsonObject()) continue;
+                            JsonObject bo = el.getAsJsonObject();
+                            targets.add(origin.offset((int) getNum(bo, "dx", 0), (int) getNum(bo, "dy", 0), (int) getNum(bo, "dz", 0)));
+                        }
+                    }
+                    int placed = 0;
+                    for (BlockPos bp : targets) {
+                        int slot = findInventorySlot(player.getInventory(), material, true);
+                        if (slot < 0) break;
+                        ItemStack st = player.getInventory().getItem(slot);
+                        if (st.getItem() instanceof BlockItem bi && player.serverLevel().getBlockState(bp).canBeReplaced()) {
+                            player.serverLevel().setBlock(bp, bi.getBlock().defaultBlockState(), 3);
+                            st.shrink(1);
+                            placed++;
+                        }
+                    }
+                    sendActionResult(requestId, placed > 0, "Built '" + blueprint + "': placed " + placed + " block(s) of '" + material + "'.", null, placed > 0 ? null : "ITEM_NOT_FOUND");
                 }
                 default -> sendActionResult(
                         requestId,
                         false,
-                        "Tool '" + tool + "' is not yet implemented in NeoForge ModBridge (supported: movement, mining, placing, activate_block, use_held_item, inspect_chest, chest_transfer, craft, list_craftable, farm_crops, breed_animals, pickup_items, give_item, mount, dismount, wake_up, get_block_nbt, mod_action, combat, chat, scan, find_blocks, inventory, equip, eat, follow, guard).",
+                        "Tool '" + tool + "' is not yet implemented in NeoForge ModBridge. Tip: use mc_mod_action(action='mod_summary') to list all modpack capabilities.",
                         null,
                         "NOT_IMPLEMENTED"
                 );
