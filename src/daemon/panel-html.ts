@@ -1,8 +1,10 @@
 /**
  * Zero-dependency, offline-capable Web Control Panel served directly by BotDaemonServer.
- * Designed with Material Design 3 (tonal surfaces, pill chips, expressive rounding, snackbars)
- * and Apple Human Interface Guidelines (vibrant frosted glass, segmented controls, tabular
- * typography, adaptive Light/Dark themes, Bento KPIs, and real-time embedded live consoles).
+ * Supports two switchable UI design systems (with full Light/Dark adaptive themes):
+ * 1) Classic (Apple HIG + Material Design 3: frosted glass, tonal surfaces, pill controls)
+ * 2) Miuix (Xiaomi HyperOS / Miuix: clean matte #F7F7F7 / pure OLED #000000 canvas,
+ *    borderless flat white/charcoal squircle cards, #3482FF azure accent, MiSans typography,
+ *    rounded-rectangle tactile buttons, SuperArrow inset lists, and spring transitions).
  */
 export const CONTROL_PANEL_HTML = `<!doctype html>
 <html lang="zh-CN">
@@ -583,6 +585,395 @@ export const CONTROL_PANEL_HTML = `<!doctype html>
 
     .empty-hint { font-size: 13px; color: var(--text-tertiary); padding: 6px 2px; }
     code { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 0.9em; background: var(--surface-tonal); padding: 1px 5px; border-radius: 5px; }
+
+    /* =========================================================================
+       UI STYLE 2: MIUIX (HyperOS / compose-miuix-ui Design Language)
+       Activated via <html data-ui-style="miuix"> — supports both Light & Dark!
+       ========================================================================= */
+    :root[data-ui-style="miuix"] {
+      --bg: #f7f7f7;
+      --bg-mesh-1: transparent;
+      --bg-mesh-2: transparent;
+      --glass: rgba(247, 247, 247, 0.88);
+      --surface: #ffffff;
+      --surface-tonal: #f0f0f2;
+      --surface-elevated: #ffffff;
+      --hairline: rgba(0, 0, 0, 0.055);
+      --hairline-strong: rgba(0, 0, 0, 0.12);
+      --text: #111111;
+      --text-secondary: #66666b;
+      --text-tertiary: #99999e;
+      --primary: #3482ff;
+      --primary-hover: #2171f2;
+      --primary-tonal: rgba(52, 130, 255, 0.11);
+      --primary-on: #ffffff;
+      --secondary: #4e6ef2;
+      --secondary-tonal: rgba(78, 110, 242, 0.11);
+      --ok: #18b566;
+      --ok-tonal: rgba(24, 181, 102, 0.12);
+      --warn: #f59200;
+      --warn-tonal: rgba(245, 146, 0, 0.12);
+      --danger: #fa3534;
+      --danger-tonal: rgba(250, 53, 52, 0.11);
+      --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.025);
+      --shadow-md: 0 6px 20px rgba(0, 0, 0, 0.06);
+      --radar-bg: #f5f5f7;
+      --radar-ring: rgba(0, 0, 0, 0.09);
+      --radar-label: #66666b;
+      --radar-self: #3482ff;
+      --console-bg: #141416;
+      --console-bar: #1c1c1f;
+      --console-border: rgba(255, 255, 255, 0.07);
+      --console-text: #ececef;
+      --console-muted: #8e8e93;
+      --radius-xl: 20px;
+      --radius-lg: 16px;
+      --radius-md: 12px;
+      --radius-pill: 14px;
+      --ease: cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    :root[data-ui-style="miuix"][data-theme="dark"] {
+      --bg: #000000;
+      --bg-mesh-1: transparent;
+      --bg-mesh-2: transparent;
+      --glass: rgba(0, 0, 0, 0.86);
+      --surface: #1a1a1c;
+      --surface-tonal: #262629;
+      --surface-elevated: #222225;
+      --hairline: rgba(255, 255, 255, 0.07);
+      --hairline-strong: rgba(255, 255, 255, 0.15);
+      --text: #f2f2f4;
+      --text-secondary: #9c9ca3;
+      --text-tertiary: #6e6e75;
+      --primary: #3d8bff;
+      --primary-hover: #579bff;
+      --primary-tonal: rgba(61, 139, 255, 0.16);
+      --primary-on: #ffffff;
+      --secondary: #6c8cff;
+      --secondary-tonal: rgba(108, 140, 255, 0.16);
+      --ok: #25c976;
+      --ok-tonal: rgba(37, 201, 118, 0.16);
+      --warn: #ffa726;
+      --warn-tonal: rgba(255, 167, 38, 0.16);
+      --danger: #ff4d4f;
+      --danger-tonal: rgba(255, 77, 79, 0.16);
+      --shadow-sm: none;
+      --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.55);
+      --radar-bg: #111113;
+      --radar-ring: rgba(255, 255, 255, 0.09);
+      --radar-label: #9c9ca3;
+      --radar-self: #3d8bff;
+      --console-bg: #0c0c0e;
+      --console-bar: #161618;
+      --console-border: rgba(255, 255, 255, 0.07);
+      --console-text: #ececef;
+      --console-muted: #84848c;
+    }
+
+    /* Miuix Typography & Matte Canvas */
+    :root[data-ui-style="miuix"] body {
+      font-family: "MiSans", "HarmonyOS Sans SC", "PingFang SC", "SF Pro Display", "Noto Sans SC", system-ui, sans-serif;
+      background-image: none;
+    }
+
+    /* Miuix Top App Bar */
+    :root[data-ui-style="miuix"] header.topbar {
+      border-bottom: 1px solid var(--hairline);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+    }
+    :root[data-ui-style="miuix"] .brand-mark {
+      border-radius: 12px;
+      background: var(--primary);
+      box-shadow: none;
+    }
+    :root[data-ui-style="miuix"] .brand-title {
+      font-size: 17px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+
+    /* Miuix TabRow / Segmented Bar (Rounded Rectangle Tabs) */
+    :root[data-ui-style="miuix"] .segmented {
+      border-radius: 14px;
+      padding: 4px;
+      background: var(--surface-tonal);
+      border: 0;
+    }
+    :root[data-ui-style="miuix"] .segmented.compact {
+      padding: 3px;
+      gap: 2px;
+      border-radius: 12px;
+    }
+    :root[data-ui-style="miuix"] .segmented button {
+      border-radius: 10px;
+      padding: 7px 14px;
+      font-weight: 600;
+    }
+    :root[data-ui-style="miuix"] .segmented.compact button {
+      border-radius: 9px;
+      padding: 5px 10px;
+      font-size: 12px;
+    }
+    :root[data-ui-style="miuix"] .segmented button.active {
+      background: var(--surface);
+      color: var(--primary);
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.06);
+    }
+    :root[data-ui-style="miuix"][data-theme="dark"] .segmented button.active {
+      background: #333338;
+      color: #ffffff;
+      box-shadow: none;
+    }
+
+    /* Miuix Borderless Flat Squircle Cards */
+    :root[data-ui-style="miuix"] .card,
+    :root[data-ui-style="miuix"] .kpi-card {
+      border: 0;
+      border-radius: 20px;
+      box-shadow: var(--shadow-sm);
+    }
+    :root[data-ui-style="miuix"] .kpi-card:hover {
+      transform: translateY(-1px);
+      box-shadow: var(--shadow-md);
+    }
+    :root[data-ui-style="miuix"] .kpi-icon {
+      border-radius: 11px;
+      width: 30px;
+      height: 30px;
+    }
+    :root[data-ui-style="miuix"] .card-title {
+      font-size: 15.5px;
+      font-weight: 700;
+    }
+    :root[data-ui-style="miuix"] .section-label {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-tertiary);
+      padding-left: 2px;
+      margin: 14px 0 8px;
+    }
+
+    /* Miuix Tactile Rounded-Rectangle Buttons */
+    :root[data-ui-style="miuix"] button.btn {
+      border-radius: 12px;
+      border: 0;
+      background: var(--surface-tonal);
+      min-height: 40px;
+      font-weight: 600;
+    }
+    :root[data-ui-style="miuix"] button.btn:active:not(:disabled) {
+      transform: scale(0.96);
+    }
+    :root[data-ui-style="miuix"] button.btn.filled {
+      background: var(--primary);
+      color: #ffffff;
+      box-shadow: none;
+    }
+    :root[data-ui-style="miuix"] button.btn.filled:hover:not(:disabled) {
+      background: var(--primary-hover);
+    }
+    :root[data-ui-style="miuix"] button.btn.tonal {
+      background: var(--primary-tonal);
+      color: var(--primary);
+    }
+    :root[data-ui-style="miuix"] button.btn.ok {
+      background: var(--ok-tonal);
+      color: var(--ok);
+    }
+    :root[data-ui-style="miuix"] button.btn.danger {
+      background: var(--danger-tonal);
+      color: var(--danger);
+    }
+    :root[data-ui-style="miuix"] button.btn.icon-only {
+      border-radius: 12px;
+      width: 36px;
+      min-height: 36px;
+    }
+    :root[data-ui-style="miuix"] button.btn.sm {
+      border-radius: 10px;
+      min-height: 34px;
+    }
+    :root[data-ui-style="miuix"] button.btn.xs {
+      border-radius: 8px;
+      min-height: 28px;
+    }
+
+    /* Miuix Hero Banner (Clean HyperOS Tint, No Purple Mesh) */
+    :root[data-ui-style="miuix"] .hero-card {
+      background: var(--primary-tonal);
+      border: 0;
+      border-radius: 16px;
+      padding: 15px 16px 15px 18px;
+      position: relative;
+      overflow: hidden;
+    }
+    :root[data-ui-style="miuix"] .hero-card::before {
+      content: "";
+      position: absolute;
+      left: 0;
+      top: 12px;
+      bottom: 12px;
+      width: 3.5px;
+      border-radius: 99px;
+      background: var(--primary);
+    }
+
+    /* Miuix SuperArrow / BasicComponent Inset Lists */
+    :root[data-ui-style="miuix"] .inset-group {
+      background: var(--bg);
+      border: 0;
+      border-radius: 14px;
+      padding: 4px 14px;
+    }
+    :root[data-ui-style="miuix"][data-theme="dark"] .inset-group {
+      background: #232326;
+    }
+    :root[data-ui-style="miuix"] .kv {
+      padding: 10px 0;
+      border-bottom: 1px solid var(--hairline);
+    }
+    :root[data-ui-style="miuix"] .kv:last-child { border-bottom: 0; }
+
+    /* Miuix Vitals & Progress Sliders */
+    :root[data-ui-style="miuix"] .vital-box {
+      background: var(--bg);
+      border: 0;
+      border-radius: 14px;
+      padding: 11px 13px;
+    }
+    :root[data-ui-style="miuix"][data-theme="dark"] .vital-box {
+      background: #232326;
+    }
+    :root[data-ui-style="miuix"] .bar {
+      height: 8px;
+      border-radius: 99px;
+      background: var(--hairline-strong);
+    }
+    :root[data-ui-style="miuix"] .bar .hp { background: var(--danger); }
+    :root[data-ui-style="miuix"] .bar .food { background: var(--warn); }
+    :root[data-ui-style="miuix"] .progress-fill { background: var(--primary); }
+    :root[data-ui-style="miuix"] .progress-fill.done { background: var(--ok); }
+    :root[data-ui-style="miuix"] .progress-fill.fail { background: var(--danger); }
+
+    /* Miuix Chips & Toggle Tiles */
+    :root[data-ui-style="miuix"] .chip {
+      border-radius: 8px;
+      border: 0;
+      padding: 3.5px 9px;
+    }
+    :root[data-ui-style="miuix"] .filter-chip {
+      border-radius: 11px;
+      border: 0;
+      background: var(--surface-tonal);
+      padding: 7px 12px;
+      color: var(--text-secondary);
+    }
+    :root[data-ui-style="miuix"] .filter-chip:hover {
+      color: var(--text);
+    }
+    :root[data-ui-style="miuix"] .filter-chip.on {
+      background: var(--primary);
+      color: #ffffff;
+    }
+    :root[data-ui-style="miuix"] .filter-chip.selected {
+      background: var(--primary);
+      color: #ffffff;
+    }
+    :root[data-ui-style="miuix"] .pill {
+      border-radius: 10px;
+      border: 0;
+      background: var(--surface-tonal);
+      padding: 5px 10px;
+    }
+
+    /* Miuix TextField / Select / Composer */
+    :root[data-ui-style="miuix"] input,
+    :root[data-ui-style="miuix"] select,
+    :root[data-ui-style="miuix"] textarea {
+      border-radius: 12px;
+      border: 1.5px solid transparent;
+      background-color: var(--surface-tonal);
+      min-height: 42px;
+      padding: 10px 13px;
+    }
+    :root[data-ui-style="miuix"] select {
+      padding-right: 34px;
+    }
+    :root[data-ui-style="miuix"] input:focus,
+    :root[data-ui-style="miuix"] select:focus,
+    :root[data-ui-style="miuix"] textarea:focus {
+      background-color: var(--surface);
+      border-color: var(--primary);
+      box-shadow: 0 0 0 3px var(--primary-tonal);
+    }
+    :root[data-ui-style="miuix"] .composer input {
+      border-radius: 12px;
+    }
+
+    /* Miuix Bubbles, Item Cards, Console, Dropzone & Sheet Modal */
+    :root[data-ui-style="miuix"] .msg-bubble,
+    :root[data-ui-style="miuix"] .ai-bubble.bot {
+      border: 0;
+      border-radius: 14px;
+      background: var(--surface-tonal);
+    }
+    :root[data-ui-style="miuix"] .msg-bubble.whisper {
+      background: var(--secondary-tonal);
+    }
+    :root[data-ui-style="miuix"] .ai-bubble.user {
+      border-radius: 14px;
+      border-bottom-right-radius: 5px;
+    }
+    :root[data-ui-style="miuix"] .item-card {
+      border: 0;
+      border-radius: 14px;
+      background: var(--surface-tonal);
+    }
+    :root[data-ui-style="miuix"] .item-card.active {
+      background: var(--ok-tonal);
+      box-shadow: inset 0 0 0 1.5px var(--ok);
+    }
+    :root[data-ui-style="miuix"] .endpoint-strip,
+    :root[data-ui-style="miuix"] .progress-box,
+    :root[data-ui-style="miuix"] .radar-wrap {
+      border: 0;
+      border-radius: 14px;
+    }
+    :root[data-ui-style="miuix"] .dropzone {
+      border-radius: 18px;
+      border: 1.5px dashed var(--hairline-strong);
+      background: var(--bg);
+    }
+    :root[data-ui-style="miuix"][data-theme="dark"] .dropzone {
+      background: #232326;
+    }
+    :root[data-ui-style="miuix"] .dropzone:hover,
+    :root[data-ui-style="miuix"] .dropzone.drag,
+    :root[data-ui-style="miuix"][data-theme="dark"] .dropzone:hover,
+    :root[data-ui-style="miuix"][data-theme="dark"] .dropzone.drag {
+      border-color: var(--primary);
+      background: var(--primary-tonal);
+    }
+    :root[data-ui-style="miuix"] #authBox {
+      border: 0;
+      border-radius: 24px;
+    }
+    :root[data-ui-style="miuix"] #toast {
+      border-radius: 14px;
+      padding: 11px 18px;
+    }
+
+    /* Style Switcher Pill Badge */
+    #uiStyleBtn {
+      gap: 5px;
+      font-weight: 700;
+    }
+    :root[data-ui-style="miuix"] #uiStyleBtn {
+      background: var(--primary-tonal);
+      color: var(--primary);
+    }
   </style>
 </head>
 <body>
@@ -641,6 +1032,10 @@ export const CONTROL_PANEL_HTML = `<!doctype html>
 
       <div class="topbar-actions">
         <button class="btn danger sm" onclick="callTool('mc_stop', {})">紧急停止</button>
+        <button id="uiStyleBtn" class="btn sm" title="在经典风格 (Apple+M3) 与 Miuix (HyperOS) 风格间切换" onclick="toggleUiStyle()" aria-label="切换 UI 风格">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
+          <span id="uiStyleLabel">经典</span>
+        </button>
         <button id="themeBtn" class="btn icon-only" title="切换浅色 / 深色主题" onclick="toggleTheme()" aria-label="切换主题">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
         </button>
@@ -1187,26 +1582,65 @@ export const CONTROL_PANEL_HTML = `<!doctype html>
   <div id="toast" role="status" aria-live="polite"></div>
 
   <script>
+    // Safe localStorage helpers (prevent SecurityError in restricted webviews/iframes)
+    function safeGetStorage(key) {
+      try { return localStorage.getItem(key); } catch { return null; }
+    }
+    function safeSetStorage(key, value) {
+      try { localStorage.setItem(key, value); } catch {}
+    }
+    function safeRemoveStorage(key) {
+      try { localStorage.removeItem(key); } catch {}
+    }
+
     // Theme management (Apple adaptive Light / Dark with localStorage override)
     const rootEl = document.documentElement;
     function applyTheme(mode) {
       rootEl.setAttribute('data-theme', mode);
-      localStorage.setItem('mc_acp_theme', mode);
-      if (lastState) drawRadar(lastState);
+      safeSetStorage('mc_acp_theme', mode);
+      if (typeof lastState !== 'undefined' && lastState) drawRadar(lastState);
     }
-    const savedTheme = localStorage.getItem('mc_acp_theme');
+    const savedTheme = safeGetStorage('mc_acp_theme');
     const initialTheme = savedTheme || (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
     rootEl.setAttribute('data-theme', initialTheme);
     function toggleTheme() {
       applyTheme(rootEl.getAttribute('data-theme') === 'dark' ? 'light' : 'dark');
     }
 
+    // Dual UI Style management ('classic' Apple+M3 vs 'miuix' HyperOS) with localStorage & ?style= support
+    function syncUiStyleLabel(style) {
+      const labelEl = document.getElementById('uiStyleLabel');
+      const btnEl = document.getElementById('uiStyleBtn');
+      if (labelEl) labelEl.textContent = style === 'miuix' ? 'Miuix' : '经典';
+      if (btnEl) btnEl.setAttribute('aria-pressed', style === 'miuix' ? 'true' : 'false');
+    }
+    function applyUiStyle(style, silent) {
+      const normalized = style === 'miuix' ? 'miuix' : 'classic';
+      rootEl.setAttribute('data-ui-style', normalized);
+      safeSetStorage('mc_acp_ui_style', normalized);
+      syncUiStyleLabel(normalized);
+      if (!silent && typeof lastState !== 'undefined' && lastState) {
+        drawRadar(lastState);
+      }
+      if (!silent) {
+        showToast(normalized === 'miuix' ? '已切换至 Miuix (HyperOS) 风格' : '已切换至经典 (Apple + M3) 风格');
+      }
+    }
     const qs = new URLSearchParams(location.search);
+    const qsStyle = (qs.get('style') || '').toLowerCase();
+    const savedUiStyle = qsStyle === 'miuix' || qsStyle === 'classic'
+      ? qsStyle
+      : (safeGetStorage('mc_acp_ui_style') || 'classic');
+    applyUiStyle(savedUiStyle, true);
+    function toggleUiStyle() {
+      applyUiStyle(rootEl.getAttribute('data-ui-style') === 'miuix' ? 'classic' : 'miuix', false);
+    }
+
     if (qs.get('token')) {
-      localStorage.setItem('mc_acp_token', qs.get('token'));
+      safeSetStorage('mc_acp_token', qs.get('token'));
       history.replaceState(null, '', location.pathname);
     }
-    let token = localStorage.getItem('mc_acp_token') || '';
+    let token = safeGetStorage('mc_acp_token') || '';
     let es = null;
     let pollTimer = null;
     let toastTimer = null;
@@ -1364,13 +1798,13 @@ export const CONTROL_PANEL_HTML = `<!doctype html>
     function saveToken() {
       token = document.getElementById('tokenInput').value.trim();
       if (!token) return;
-      localStorage.setItem('mc_acp_token', token);
+      safeSetStorage('mc_acp_token', token);
       hideAuth();
       boot();
       showToast('已更新访问 Token');
     }
     function clearToken() {
-      localStorage.removeItem('mc_acp_token');
+      safeRemoveStorage('mc_acp_token');
       token = '';
       showAuth();
     }
@@ -1596,6 +2030,8 @@ export const CONTROL_PANEL_HTML = `<!doctype html>
       const ringColor = cs.getPropertyValue('--radar-ring').trim() || 'rgba(128,128,128,0.2)';
       const labelColor = cs.getPropertyValue('--radar-label').trim() || '#64748b';
       const selfColor = cs.getPropertyValue('--radar-self').trim() || '#0071e3';
+      const primaryColor = cs.getPropertyValue('--primary').trim() || '#0071e3';
+      const primaryHalo = cs.getPropertyValue('--primary-tonal').trim() || 'rgba(0, 113, 227, 0.22)';
 
       const cx = cssW / 2, cy = cssH / 2, scale = Math.min(cssW, cssH) / 76;
       ctx.clearRect(0, 0, cssW, cssH);
@@ -1638,9 +2074,9 @@ export const CONTROL_PANEL_HTML = `<!doctype html>
       (state.sharedChests || []).filter(ch => normDim(ch.dimension) === curDim).forEach(ch => dot(ch.x, ch.z, '#f59e0b', ch.category));
       (state.waypoints || []).filter(wp => normDim(wp.dimension) === curDim).forEach(wp => dot(wp.x, wp.z, '#10b981', wp.name));
       (state.nearbyHostiles || []).forEach(m => m && m.position && dot(m.position.x, m.position.z, '#ef4444', m.name));
-      (state.nearbyPlayers || []).forEach(p => p && p.position && dot(p.position.x, p.position.z, '#0071e3', p.name));
+      (state.nearbyPlayers || []).forEach(p => p && p.position && dot(p.position.x, p.position.z, primaryColor, p.name));
 
-      ctx.fillStyle = 'rgba(0, 113, 227, 0.22)';
+      ctx.fillStyle = primaryHalo;
       ctx.beginPath(); ctx.arc(cx, cy, 10, 0, Math.PI * 2); ctx.fill();
       ctx.fillStyle = selfColor;
       ctx.beginPath(); ctx.arc(cx, cy, 5, 0, Math.PI * 2); ctx.fill();
@@ -1778,7 +2214,6 @@ export const CONTROL_PANEL_HTML = `<!doctype html>
       if (mcpUrlEl) mcpUrlEl.textContent = getWebMcpUrl();
       const agyCmdEl = document.getElementById('agyCmdPreview');
       if (agyCmdEl) agyCmdEl.textContent = getAgyMcpCmd();
-      refreshAgyInfo().catch(() => {});
 
       // KPI 4: World & Mods
       const playersCount = (s.nearbyPlayers || []).length;
@@ -2075,7 +2510,7 @@ export const CONTROL_PANEL_HTML = `<!doctype html>
             : '已发起连接 ' + payload.host + ':' + payload.port
         );
         await refresh();
-        if (lastProbe) { probeServer().catch(() => {}); }
+        if (lastProbe) { runProbe().catch(() => {}); }
       } catch (e) {
         clearInterval(connInFlightTimer); connInFlightTimer = null;
         liveEl.className = 'chip off';
@@ -2112,7 +2547,7 @@ export const CONTROL_PANEL_HTML = `<!doctype html>
         if (res.connection) renderConnection(res.connection, undefined);
         showToast('Bot 已退出当前服务器');
         await refresh();
-        if (lastProbe) { probeServer().catch(() => {}); }
+        if (lastProbe) { runProbe().catch(() => {}); }
       } catch (e) {
         pushLocalLog('connection', 'error', '断开连接出错', e.message);
         showToast('断开失败：' + e.message);
@@ -2451,7 +2886,6 @@ export const CONTROL_PANEL_HTML = `<!doctype html>
       if (mcpUrlEl) mcpUrlEl.textContent = getWebMcpUrl();
       const agyCmdEl = document.getElementById('agyCmdPreview');
       if (agyCmdEl) agyCmdEl.textContent = getAgyMcpCmd();
-      refreshAgyInfo().catch(() => {});
       loadInitialLogs().catch(() => {});
       refresh().catch(() => {});
       refreshPersonas().catch(() => {});

@@ -178,7 +178,33 @@ describe('WebUI Management Upgrades (Probe, Modpack Bridge, Dynamic Connection &
   it('contains syntactically valid inline JavaScript in CONTROL_PANEL_HTML', () => {
     const match = CONTROL_PANEL_HTML.match(/<script>([\s\S]*?)<\/script>/);
     expect(match).not.toBeNull();
-    expect(() => new Function(match![1])).not.toThrow();
+    const script = match![1];
+    expect(() => new Function(script)).not.toThrow();
+
+    // Ensure every static getElementById() target exists in the HTML markup
+    const htmlIds = new Set([...CONTROL_PANEL_HTML.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]));
+    const referencedIds = [...script.matchAll(/getElementById\('([^']+)'\)/g)].map((m) => m[1]);
+    for (const id of referencedIds) {
+      expect(htmlIds.has(id)).toBe(true);
+    }
+
+    // Regression guard: connectServer/disconnectServer must call runProbe, not undefined probeServer
+    expect(script).not.toContain('probeServer(');
+  });
+
+  it('supports switchable Classic (Apple+M3) and Miuix (HyperOS) UI styles without CSS modifier regressions', () => {
+    expect(CONTROL_PANEL_HTML).toContain('id="uiStyleBtn"');
+    expect(CONTROL_PANEL_HTML).toContain('data-ui-style="miuix"');
+    expect(CONTROL_PANEL_HTML).toContain('function toggleUiStyle()');
+    // Ensure Miuix overrides preserve semantic button, progress, whisper, select, compact tab, and dropzone states
+    expect(CONTROL_PANEL_HTML).toContain(':root[data-ui-style="miuix"] button.btn.danger');
+    expect(CONTROL_PANEL_HTML).toContain(':root[data-ui-style="miuix"] button.btn.ok');
+    expect(CONTROL_PANEL_HTML).toContain(':root[data-ui-style="miuix"] .progress-fill.done');
+    expect(CONTROL_PANEL_HTML).toContain(':root[data-ui-style="miuix"] .progress-fill.fail');
+    expect(CONTROL_PANEL_HTML).toContain(':root[data-ui-style="miuix"] .msg-bubble.whisper');
+    expect(CONTROL_PANEL_HTML).toContain(':root[data-ui-style="miuix"] select {\n      padding-right: 34px;');
+    expect(CONTROL_PANEL_HTML).toContain(':root[data-ui-style="miuix"] .dropzone:hover');
+    expect(CONTROL_PANEL_HTML).toContain(':root[data-ui-style="miuix"] .segmented.compact button');
   });
 
   it('extracts readable plain text from nested Minecraft JSON kick components', () => {
