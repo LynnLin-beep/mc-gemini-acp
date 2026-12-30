@@ -889,6 +889,21 @@ export const CONTROL_PANEL_HTML = `<!doctype html>
             </div>
           </div>
 
+          <!-- Google Antigravity (agy CLI / App / IDE) Quick Strip -->
+          <div class="endpoint-strip">
+            <div style="min-width:0;flex:1">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:2px">
+                <span style="font-size:11.5px;font-weight:700;color:var(--text-secondary)">Google Antigravity (agy CLI / App / IDE) 一键挂载</span>
+                <span id="agyStatusChip" class="chip info">检测中...</span>
+              </div>
+              <div id="agyCmdPreview" class="endpoint-url">agy mcp add ...</div>
+            </div>
+            <div style="display:flex;gap:6px;align-items:center;flex-shrink:0;flex-wrap:wrap">
+              <button type="button" class="btn tonal xs" onclick="copyAgyMcpCmd()">复制 agy 命令</button>
+              <button type="button" class="btn xs" onclick="copyAgyJsonConfig()">复制 JSON</button>
+            </div>
+          </div>
+
           <div id="aiFeed" class="ai-feed">
             <div class="ai-bubble bot">准备就绪～你可以直接在网页版 Gemini 通过上方 MCP 挂载全部 58 个工具并使用 Gems；也可以直接在下方发指令测试容器内 AI / 规划引擎！</div>
           </div>
@@ -1235,6 +1250,51 @@ export const CONTROL_PANEL_HTML = `<!doctype html>
       return location.origin + '/mcp/' + encodeURIComponent(token || '<TOKEN>');
     }
 
+    function getAgyMcpCmd() {
+      return 'agy mcp add --header "Authorization: Bearer ' + (token || '<TOKEN>') + '" minecraft ' + location.origin + '/mcp';
+    }
+
+    function getAgyMcpConfigJson() {
+      return JSON.stringify({
+        mcpServers: {
+          minecraft: {
+            serverUrl: location.origin + '/mcp',
+            headers: {
+              Authorization: 'Bearer ' + (token || '<TOKEN>'),
+            },
+          },
+        },
+      }, null, 2);
+    }
+
+    function copyAgyMcpCmd() {
+      copyText(getAgyMcpCmd(), ' agy mcp add 命令');
+    }
+
+    function copyAgyJsonConfig() {
+      copyText(getAgyMcpConfigJson(), ' Antigravity mcp_config.json');
+    }
+
+    async function refreshAgyInfo() {
+      const cmdEl = document.getElementById('agyCmdPreview');
+      const chipEl = document.getElementById('agyStatusChip');
+      if (cmdEl) cmdEl.textContent = getAgyMcpCmd();
+      if (!chipEl) return;
+      try {
+        const res = await api('/api/agy/info');
+        if (res.agy && res.agy.available) {
+          chipEl.className = 'chip ok';
+          chipEl.textContent = '本机 agy v' + (res.agy.version || 'ready');
+        } else {
+          chipEl.className = 'chip info';
+          chipEl.textContent = '支持远程 agy 挂载';
+        }
+      } catch {
+        chipEl.className = 'chip info';
+        chipEl.textContent = '支持远程 agy 挂载';
+      }
+    }
+
     async function copyText(text, label) {
       try {
         await navigator.clipboard.writeText(text);
@@ -1321,6 +1381,7 @@ export const CONTROL_PANEL_HTML = `<!doctype html>
       if (name === 'servers') refreshConnection().catch(() => {});
       if (name === 'ai') {
         refreshPersonas().catch(() => {});
+        refreshAgyInfo().catch(() => {});
         const el = document.getElementById('mcpEndpointUrl');
         if (el) el.textContent = getWebMcpUrl();
       }
@@ -1640,9 +1701,10 @@ export const CONTROL_PANEL_HTML = `<!doctype html>
       const sb = document.getElementById('sessionBadge');
       const aiLbl = document.getElementById('aiSessionLabel');
       if (t.acpSessionId) {
+        const prefix = t.acpIsAgy ? 'AGY ACP' : 'ACP';
         sb.style.display = 'inline-flex';
-        sb.textContent = 'ACP: ' + String(t.acpSessionId).slice(0, 12) + (t.acpSessionResumed ? ' 续接' : '');
-        aiLbl.textContent = 'ACP 会话: ' + t.acpSessionId;
+        sb.textContent = prefix + ': ' + String(t.acpSessionId).slice(0, 12) + (t.acpSessionResumed ? ' 续接' : '');
+        aiLbl.textContent = prefix + (t.acpAgentVersion ? ' v' + t.acpAgentVersion : '') + ' · ' + String(t.acpSessionId).slice(0, 14);
         aiLbl.className = 'chip ok';
       } else {
         sb.style.display = 'none';
@@ -1714,6 +1776,9 @@ export const CONTROL_PANEL_HTML = `<!doctype html>
       if (mcpBadge) mcpBadge.textContent = mcpSess + ' 会话 · ' + mcpCalls + ' 次';
       const mcpUrlEl = document.getElementById('mcpEndpointUrl');
       if (mcpUrlEl) mcpUrlEl.textContent = getWebMcpUrl();
+      const agyCmdEl = document.getElementById('agyCmdPreview');
+      if (agyCmdEl) agyCmdEl.textContent = getAgyMcpCmd();
+      refreshAgyInfo().catch(() => {});
 
       // KPI 4: World & Mods
       const playersCount = (s.nearbyPlayers || []).length;
@@ -2384,6 +2449,9 @@ export const CONTROL_PANEL_HTML = `<!doctype html>
       if (!token) { showAuth(); return; }
       const mcpUrlEl = document.getElementById('mcpEndpointUrl');
       if (mcpUrlEl) mcpUrlEl.textContent = getWebMcpUrl();
+      const agyCmdEl = document.getElementById('agyCmdPreview');
+      if (agyCmdEl) agyCmdEl.textContent = getAgyMcpCmd();
+      refreshAgyInfo().catch(() => {});
       loadInitialLogs().catch(() => {});
       refresh().catch(() => {});
       refreshPersonas().catch(() => {});

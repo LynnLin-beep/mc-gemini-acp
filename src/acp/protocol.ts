@@ -40,6 +40,20 @@ export interface AcpMcpServerStdio {
   env: AcpEnvVariable[];
 }
 
+export interface AcpHttpHeader {
+  name: string;
+  value: string;
+}
+
+export interface AcpMcpServerHttp {
+  type: 'http';
+  name: string;
+  url: string;
+  headers?: AcpHttpHeader[];
+}
+
+export type AcpMcpServer = AcpMcpServerStdio | AcpMcpServerHttp;
+
 export interface AcpInitializeParams {
   protocolVersion: number;
   clientCapabilities: {
@@ -76,13 +90,13 @@ export interface AcpInitializeResult {
 
 export interface AcpNewSessionParams {
   cwd: string;
-  mcpServers: AcpMcpServerStdio[];
+  mcpServers: AcpMcpServer[];
 }
 
 export interface AcpLoadSessionParams {
   sessionId: string;
   cwd: string;
-  mcpServers: AcpMcpServerStdio[];
+  mcpServers: AcpMcpServer[];
 }
 
 export interface AcpNewSessionResult {

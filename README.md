@@ -12,6 +12,7 @@
 - [使用方式怎么选](#使用方式怎么选)
 - [一、安装与部署（Docker / 本地 Node）](#一安装与部署)
 - [二、接入网页版 Gemini（复用你的 Gems 人格）](#二接入网页版-gemini复用你的-gems-人格)
+- [二-B、接入 Google Antigravity（`agy` CLI / App / IDE）](#二-b接入-google-antigravityagy-cli--app--ide)
 - [三、Web 控制面板使用说明（M3 × Apple HIG）](#三web-控制面板使用说明)
 - [四、重度 Mod 整合包服接入教程（ModBridge）](#四重度-mod-整合包服接入教程)
 - [五、微软正版缓存、自动登录与 BE 基岩版兼容](#五微软正版缓存自动登录与-be-基岩版兼容)
@@ -129,7 +130,45 @@ npm run daemon
    - **方式 2（Header 鉴权）**：网址填 `https://你的域名/mcp`，在「其他设置」中配置请求头 `Authorization: Bearer 你的DAEMON_TOKEN`。
    - 本项目已自动处理 `/.well-known/*` 规范 `404` 响应、CORS 跨域预检和有状态 `mcp-session-id`。
 3. **开始用你的 Gem 陪玩**：
-   - 绑定成功后，切换到你注册好的 **Gem 人格**，即可直接指挥 Bot 调用全部 56 个 `mc_*` 工具，并读取 `minecraft://state` 与 `minecraft://memory` 共享记忆！
+   - 绑定成功后，切换到你注册好的 **Gem 人格**，即可直接指挥 Bot 调用全部 58 个 `mc_*` 工具，并读取 `minecraft://state` 与 `minecraft://memory` 共享记忆！
+
+---
+
+## 二-B、接入 Google Antigravity（`agy` CLI / App / IDE）
+
+本项目原生兼容 **Google Antigravity (`agy`)**，同时支持 **MCP 工具挂载** 与 **ACP 全自动常驻陪玩** 两种模式：
+
+### 方式 1：一行命令将 Minecraft 挂载为 `agy` MCP 服务器（推荐，CLI / App / IDE 通用）
+
+```bash
+# 连接远程 / 公网 HTTPS Daemon（使用 Bearer Header 鉴权）
+agy mcp add --header "Authorization: Bearer 你的DAEMON_TOKEN" minecraft https://你的域名/mcp
+
+# 或直接使用本项目内置的一键关联命令
+mc-gemini-acp agy link --url https://你的域名 --token 你的DAEMON_TOKEN
+```
+
+> 也可以在 Web 控制面板「AI 指挥 & 人格」页顶部直接点击 **「复制 agy 命令」** 或 **「复制 JSON」**（粘贴至 `~/.gemini/antigravity/mcp_config.json`）。
+
+### 方式 2：使用 `agy acp` 作为全自动常驻 ACP 陪玩引擎
+
+1. 若尚未登录 Antigravity，先在终端完成一次 Google 账号登录：
+   ```bash
+   mc-gemini-acp agy login
+   # 等价于: agy acp --login
+   ```
+2. 使用 `--agy` 参数一键启动（自动以 `agy acp --stdio` 拉起 ACP 服务，过滤内部思考流并支持 `session/load` 单窗口续接）：
+   ```bash
+   mc-gemini-acp play --agy
+   # 可选：直连 Daemon 的 HTTP MCP 通道（利用 agy acp 的 mcpCapabilities.http）
+   mc-gemini-acp play --agy --mcp-transport http
+   ```
+3. 或在 `.env` 中持久化配置：
+   ```env
+   ACP_AGENT=agy
+   ACP_MCP_TRANSPORT=http
+   ```
+4. 随时运行 `mc-gemini-acp agy status` 查看本机 `agy` 版本、配置目录与接入命令。
 
 ---
 

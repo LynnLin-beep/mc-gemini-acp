@@ -1,7 +1,9 @@
 import dotenv from 'dotenv';
+import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { z } from 'zod';
+import { resolveAgentInvocation, type AcpAgentPreset } from './acp/agy.js';
 import type { BotBackendType, OperatingProfile } from './types.js';
 
 dotenv.config();
@@ -72,8 +74,10 @@ const ConfigSchema = z.object({
     actionTimeoutMs: intFromEnv(60000, 3000, 300000),
   }),
   acp: z.object({
+    agentPreset: z.enum(['auto', 'agy', 'gemini']).default('gemini'),
     agentCommand: z.string().min(1).default('gemini'),
     agentArgs: z.array(z.string()).default(['--acp']),
+    mcpTransport: z.enum(['stdio', 'http']).default('stdio'),
     sessionCwd: z.string().min(1).default(process.cwd()),
     persistSession: boolFromEnv(true),
     sessionId: optionalTrimmed,
@@ -133,8 +137,10 @@ export interface CliOverrides {
   modBridgeHost?: string;
   modBridgePort?: number;
   modBridgeToken?: string;
+  agentPreset?: AcpAgentPreset;
   agentCommand?: string;
   agentArgs?: string[];
+  mcpTransport?: 'stdio' | 'http';
   sessionCwd?: string;
   persistSession?: boolean;
   sessionId?: string;
@@ -177,6 +183,24 @@ export function splitArgs(raw: string | undefined): string[] {
   return matches.map((token) => token.replace(/^['"]|['"]$/g, ''));
 }
 
+function findExecutableOnPathSync(bin: string): boolean {
+  const pathEnv = process.env.PATH ?? '';
+  const dirs = pathEnv.split(path.delimiter).filter(Boolean);
+  const exts = process.platform === 'win32' ? ['.exe', '.cmd', '.bat', ''] : [''];
+  for (const dir of dirs) {
+    for (const ext of exts) {
+      const full = path.join(dir, bin + ext);
+      try {
+        fs.accessSync(full, fs.constants.X_OK);
+        return true;
+      } catch {
+        // continue
+      }
+    }
+  }
+  return false;
+}
+
 export function loadConfig(overrides: CliOverrides = {}): AppConfig {
   const env = process.env;
   const resolvedCwd = path.resolve(
@@ -213,6 +237,30 @@ export function loadConfig(overrides: CliOverrides = {}): AppConfig {
     (env.ACP_SESSION_FILE && env.ACP_SESSION_FILE.trim().length > 0
       ? path.resolve(env.ACP_SESSION_FILE.trim())
       : path.join(path.dirname(path.resolve(resolvedMemoryPath)), '.mc-acp-session.json'));
+
+  const rawPreset = (overrides.agentPreset ?? env.ACP_AGENT ?? '').trim().toLowerCase();
+  const normalizedPreset: AcpAgentPreset | undefined =
+    rawPreset === 'agy' || rawPreset === 'antigravity'
+      ? 'agy'
+      : rawPreset === 'gemini'
+        ? 'gemini'
+        : rawPreset === 'auto'
+          ? 'auto'
+          : undefined;
+  const autoDetectedCmd =
+    normalizedPreset === 'auto'
+      ? findExecutableOnPathSync('agy')
+        ? 'agy'
+        : 'gemini'
+      : undefined;
+  const resolvedAgent = resolveAgentInvocation({
+    preset: normalizedPreset,
+    command: overrides.agentCommand ?? env.ACP_AGENT_COMMAND,
+    explicitArgs: overrides.agentArgs,
+    rawEnvArgs: env.ACP_AGENT_ARGS,
+    splitArgsFn: splitArgs,
+    autoDetectedCommand: autoDetectedCmd,
+  });
 
   return ConfigSchema.parse({
     backend:
@@ -257,8 +305,12 @@ export function loadConfig(overrides: CliOverrides = {}): AppConfig {
       actionTimeoutMs: env.MOD_BRIDGE_TIMEOUT_MS ?? 60000,
     },
     acp: {
-      agentCommand: overrides.agentCommand ?? env.ACP_AGENT_COMMAND ?? 'gemini',
-      agentArgs: overrides.agentArgs ?? splitArgs(env.ACP_AGENT_ARGS),
+      agentPreset: normalizedPreset ?? (resolvedAgent.isAgy ? 'agy' : 'gemini'),
+      agentCommand: resolvedAgent.command,
+      agentArgs: resolvedAgent.args,
+      mcpTransport:
+        overrides.mcpTransport ??
+        (env.ACP_MCP_TRANSPORT === 'http' ? 'http' : 'stdio'),
       sessionCwd: resolvedCwd,
       persistSession: overrides.persistSession ?? env.ACP_PERSIST_SESSION ?? true,
       sessionId: overrides.sessionId ?? env.ACP_SESSION_ID,

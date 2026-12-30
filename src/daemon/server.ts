@@ -3,6 +3,11 @@ import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { listToolMetadata, validateToolInput } from '../bot/tool-registry.js';
+import {
+  buildAgyMcpAddCommand,
+  buildAgyMcpConfigSnippet,
+  detectAgyCli,
+} from '../acp/agy.js';
 import type { ModLoaderName } from '../bridge/version-compat.js';
 import {
   applyMcpCorsHeaders,
@@ -629,6 +634,38 @@ export class BotDaemonServer {
         }
         const analysis = analyzeModpackUpload(fileName, fileBuf);
         sendJson(res, 200, { ok: true, analysis });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/agy/info') {
+        const agy = await detectAgyCli();
+        const forwardedProto = String(req.headers['x-forwarded-proto'] ?? '').split(',')[0]?.trim();
+        const proto = forwardedProto || 'http';
+        const hostHdr = String(req.headers.host ?? `127.0.0.1:${this.boundPort}`);
+        const origin = `${proto}://${hostHdr}`;
+        sendJson(res, 200, {
+          ok: true,
+          agy,
+          mcpAddCommand: buildAgyMcpAddCommand({
+            name: 'minecraft',
+            baseUrl: origin,
+            token: this.options.token,
+            usePathToken: false,
+          }),
+          mcpAddPathCommand: buildAgyMcpAddCommand({
+            name: 'minecraft',
+            baseUrl: origin,
+            token: this.options.token,
+            usePathToken: true,
+          }),
+          mcpConfigSnippet: buildAgyMcpConfigSnippet({
+            name: 'minecraft',
+            baseUrl: origin,
+            token: this.options.token,
+            usePathToken: false,
+          }),
+          acpLaunchCommand: 'mc-gemini-acp play --agy',
+        });
         return;
       }
 

@@ -9,9 +9,10 @@ import { ModBridgeController } from '../bridge/mod-bridge-controller.js';
 import { ManagedBotBackend } from '../daemon/connection-manager.js';
 import { BotDaemonServer, type WebPromptResult } from '../daemon/server.js';
 import type { BotEvent, IBotBackend } from '../types.js';
+import { isAgyCommand } from './agy.js';
 import { AcpClient } from './client.js';
 import { FallbackPlanner, type PlannerTelemetry } from './fallback-planner.js';
-import type { AcpMcpServerStdio, AcpSessionUpdateParams } from './protocol.js';
+import type { AcpMcpServer, AcpSessionUpdateParams } from './protocol.js';
 import {
   buildAutonomousTickPrompt,
   buildBootstrapPrompt,
@@ -103,6 +104,10 @@ export class AcpMinecraftBridge {
         ...this.telemetry,
         acpSessionId: this.acp.currentSessionId,
         acpSessionResumed: this.acp.wasResumed,
+        acpAgentName:
+          this.acp.agentInfo?.agentInfo?.name ?? this.options.config.acp.agentCommand,
+        acpAgentVersion: this.acp.agentInfo?.agentInfo?.version ?? null,
+        acpIsAgy: isAgyCommand(this.options.config.acp.agentCommand),
       }),
     });
     this.acp = new AcpClient({
@@ -265,7 +270,17 @@ export class AcpMinecraftBridge {
     return this.runAcpTurn(parts.join('\n'), true, []);
   }
 
-  private buildMcpServerDefinition(daemonUrl: string, token: string): AcpMcpServerStdio {
+  private buildMcpServerDefinition(daemonUrl: string, token: string): AcpMcpServer {
+    if (!this.options.mcpCommand && this.options.config.acp.mcpTransport === 'http') {
+      const cleanBase = daemonUrl.replace(/\/+$/, '');
+      return {
+        type: 'http',
+        name: 'minecraft',
+        url: `${cleanBase}/mcp`,
+        headers: [{ name: 'Authorization', value: `Bearer ${token}` }],
+      };
+    }
+
     if (this.options.mcpCommand) {
       return {
         name: 'minecraft',

@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { loadConfig, splitArgs, type CliOverrides } from './config.js';
 import { BotController } from './bot/bot-controller.js';
 import { listToolMetadata } from './bot/tool-registry.js';
@@ -6,6 +8,15 @@ import { ModBridgeController } from './bridge/mod-bridge-controller.js';
 import { SUPPORTED_MOD_VERSION_MATRIX } from './bridge/version-compat.js';
 import { BotDaemonServer } from './daemon/server.js';
 import { ManagedBotBackend } from './daemon/connection-manager.js';
+import {
+  buildAgyMcpAddCommand,
+  buildAgyMcpConfigSnippet,
+  detectAgyCli,
+  registerAgyMcpServer,
+  runAgyAcpLogin,
+  unregisterAgyMcpServer,
+  type AcpAgentPreset,
+} from './acp/agy.js';
 import { FallbackPlanner } from './acp/fallback-planner.js';
 import { startMcpStdioServer } from './mcp/server.js';
 import { startMcpHttpServer } from './mcp/http-handler.js';
@@ -14,17 +25,23 @@ import type { BotBackendType, IBotBackend } from './types.js';
 
 interface ParsedCli {
   command: string;
+  subcommand?: string;
   flags: Record<string, string | boolean>;
 }
 
 function parseArgv(argv: string[]): ParsedCli {
   const args = argv.slice(2);
   let command = 'play';
+  let subcommand: string | undefined;
   let startIdx = 0;
 
   if (args.length > 0 && !args[0].startsWith('-')) {
     command = args[0];
     startIdx = 1;
+    if (command === 'agy' && args.length > 1 && !args[1].startsWith('-')) {
+      subcommand = args[1];
+      startIdx = 2;
+    }
   }
 
   const flags: Record<string, string | boolean> = {};
@@ -46,7 +63,7 @@ function parseArgv(argv: string[]): ParsedCli {
       }
     }
   }
-  return { command, flags };
+  return { command, subcommand, flags };
 }
 
 function toOverrides(flags: Record<string, string | boolean>): CliOverrides {
@@ -78,8 +95,13 @@ function toOverrides(flags: Record<string, string | boolean>): CliOverrides {
     modBridgeHost: str('mod-bridge-host'),
     modBridgePort: num('mod-bridge-port'),
     modBridgeToken: str('mod-bridge-token'),
+    agentPreset:
+      flags.agy === true
+        ? 'agy'
+        : (str('agent') as AcpAgentPreset | undefined),
     agentCommand: str('agent-cmd'),
     agentArgs: agentArgsRaw ? splitArgs(agentArgsRaw) : undefined,
+    mcpTransport: str('mcp-transport') as 'stdio' | 'http' | undefined,
     sessionCwd: str('cwd'),
     persistSession: flags['no-persist-session'] === true ? false : undefined,
     sessionId: str('session-id'),
@@ -103,9 +125,10 @@ function printHelp(): void {
   console.log(`mc-gemini-acp — ACP & MCP bridge connecting Gemini to Minecraft (Vanilla & Modpacks)
 
 Usage:
-  mc-gemini-acp play [options]     Start Backend (Mineflayer or ModBridge) + Daemon + Gemini ACP bridge
+  mc-gemini-acp play [options]     Start Backend (Mineflayer or ModBridge) + Daemon + ACP bridge (Gemini / AGY)
   mc-gemini-acp daemon [options]   Start Backend + local HTTP/SSE control daemon only
-  mc-gemini-acp mcp [options]      Start MCP stdio server (--daemon or --embedded)
+  mc-gemini-acp agy <subcommand>   Google Antigravity (agy) integration: status | login | link | unlink
+  mc-gemini-acp mcp [options]      Start MCP stdio/HTTP server (--daemon or --embedded)
   mc-gemini-acp tools              List all built-in Minecraft player tools
   mc-gemini-acp versions           Show supported Minecraft versions & Modpack build commands
   mc-gemini-acp help               Show this help message
@@ -135,8 +158,11 @@ Modpack Bridge Options (--backend mod_bridge):
   --mod-bridge-token <tok>  Bearer auth token shared with Fabric/NeoForge companion mod
 
 ACP Options (for "play"):
-  --agent-cmd <bin>         ACP agent command (default: gemini)
-  --agent-args "<args>"     ACP agent arguments (default: "--acp")
+  --agy                     Shorthand for --agent agy (uses Google Antigravity CLI: "agy acp --stdio")
+  --agent <preset>          ACP agent preset: agy | gemini | auto (default: gemini)
+  --agent-cmd <bin>         Custom ACP agent command (default: agy for --agy, else gemini)
+  --agent-args "<args>"     ACP agent arguments (default: "acp --stdio" for agy, "--acp" for gemini)
+  --mcp-transport <mode>    MCP transport passed to ACP session: stdio (default) | http (supported by agy)
   --session-id <id>         Pin/resume a specific ACP sessionId via session/load
   --session-file <path>     Path to persist the ACP sessionId across restarts
   --no-persist-session      Always start a fresh ACP session instead of resuming
@@ -173,11 +199,75 @@ function registerShutdown(cleanup: () => Promise<void>): void {
 }
 
 async function main(): Promise<void> {
-  const { command, flags } = parseArgv(process.argv);
+  const { command, subcommand, flags } = parseArgv(process.argv);
 
   if (command === 'help' || flags.help === true) {
     printHelp();
     return;
+  }
+
+  if (command === 'agy') {
+    const action = (subcommand ?? 'status').toLowerCase();
+    const agyBin = typeof flags['agent-cmd'] === 'string' ? flags['agent-cmd'] : 'agy';
+    const config = loadConfig(toOverrides(flags));
+    const serverName = typeof flags.name === 'string' ? flags.name : 'minecraft';
+    const baseUrl =
+      typeof flags.url === 'string'
+        ? flags.url
+        : process.env.MC_DAEMON_URL || `http://127.0.0.1:${config.daemon.port}`;
+    const token =
+      typeof flags.token === 'string'
+        ? flags.token
+        : process.env.MC_DAEMON_TOKEN || config.daemon.token;
+
+    if (action === 'status') {
+      const envInfo = await detectAgyCli(agyBin);
+      console.log('Google Antigravity (agy) Integration Status:\n');
+      console.log(`  CLI binary : ${envInfo.available ? `${envInfo.command} v${envInfo.version} (ready)` : `${envInfo.command} (not found on PATH)`}`);
+      console.log(`  Config dir : ${envInfo.configDir} (${envInfo.configDirExists ? 'exists' : 'not initialized'})`);
+      console.log('\n1. Run full ACP bridge powered by Antigravity CLI:');
+      console.log('   mc-gemini-acp play --agy');
+      console.log('\n2. Register this daemon as an HTTP MCP server inside agy:');
+      console.log(`   ${buildAgyMcpAddCommand({ name: serverName, baseUrl, token, usePathToken: false })}`);
+      console.log('\n3. Or paste into Antigravity IDE/App mcp_config.json:');
+      console.log(JSON.stringify(buildAgyMcpConfigSnippet({ name: serverName, baseUrl, token }), null, 2));
+      return;
+    }
+
+    if (action === 'login') {
+      console.log(`[AGY] Launching "${agyBin} acp --login" for interactive Google sign-in...`);
+      const code = await runAgyAcpLogin(agyBin);
+      process.exit(code);
+    }
+
+    if (action === 'link') {
+      const useStdio = flags.stdio === true;
+      const thisFile = fileURLToPath(import.meta.url);
+      const cliEntry = path.resolve(path.dirname(thisFile), 'cli.js');
+      const res = await registerAgyMcpServer({
+        agyCommand: agyBin,
+        name: serverName,
+        httpUrl: useStdio ? undefined : baseUrl,
+        token,
+        usePathToken: flags['path-token'] === true,
+        stdioDaemonUrl: baseUrl,
+        cliEntryPath: cliEntry,
+      });
+      console.log(`[AGY] $ ${res.commandLine}`);
+      if (res.output) console.log(res.output);
+      if (!res.ok) process.exit(1);
+      return;
+    }
+
+    if (action === 'unlink') {
+      const res = await unregisterAgyMcpServer({ agyCommand: agyBin, name: serverName });
+      if (res.output) console.log(res.output);
+      if (!res.ok) process.exit(1);
+      return;
+    }
+
+    console.error(`Unknown agy subcommand: "${action}". Use: status | login | link | unlink`);
+    process.exit(1);
   }
 
   if (command === 'versions') {

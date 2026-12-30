@@ -9,7 +9,7 @@ import {
   isJsonRpcRequest,
   isJsonRpcResponse,
   type AcpInitializeResult,
-  type AcpMcpServerStdio,
+  type AcpMcpServer,
   type AcpNewSessionResult,
   type AcpPromptResult,
   type AcpRequestPermissionParams,
@@ -97,7 +97,7 @@ export class AcpClient extends EventEmitter {
     return this.proc !== null && this.proc.exitCode === null && !this.proc.killed;
   }
 
-  async start(mcpServers: AcpMcpServerStdio[]): Promise<{
+  async start(mcpServers: AcpMcpServer[]): Promise<{
     init: AcpInitializeResult;
     sessionId: string;
     resumed: boolean;
@@ -448,11 +448,16 @@ export class AcpClient extends EventEmitter {
   }
 
   private evaluatePermission(params: AcpRequestPermissionParams): AcpRequestPermissionResult {
-    const title = (params.toolCall?.title ?? '').toLowerCase();
+    const tc = (params.toolCall ?? {}) as Record<string, unknown>;
+    const title = String(tc.title ?? '').toLowerCase();
+    const toolName = String(tc.name ?? tc.toolName ?? '').toLowerCase();
+    const toolCallId = String(tc.toolCallId ?? '').toLowerCase();
+    const combined = `${title} ${toolName} ${toolCallId}`;
     // `kind: "mcp"` is generic and can belong to any connected MCP server.
-    // Only auto-approve tools whose own name identifies our Minecraft MCP server.
+    // Only auto-approve tools whose own identifier/title names our Minecraft MCP server
+    // (covers `mc_get_state`, `minecraft:mc_chat`, `mcp__minecraft__mc_mine`, etc.).
     const isMinecraftTool =
-      title.includes('minecraft') || /\bmc_[a-z0-9_]+/.test(title);
+      combined.includes('minecraft') || /\bmc_[a-z0-9_]+/.test(combined);
 
     const shouldAllow = Boolean(this.options.allowUnsafeTools || isMinecraftTool);
     const options = Array.isArray(params.options) ? params.options : [];
@@ -502,6 +507,11 @@ export class AcpClient extends EventEmitter {
     }
 
     const kind = update.sessionUpdate;
+    if (kind === 'agent_thought_chunk') {
+      // Never leak internal agent thinking text into activeTurnText / Minecraft chat fallback.
+      this.emit('update', payload);
+      return;
+    }
     if (kind === 'agent_message_chunk' || kind === 'session_message_chunk') {
       const text = update.content?.text ?? '';
       if (text) {
