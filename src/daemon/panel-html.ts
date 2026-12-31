@@ -1,10 +1,12 @@
 /**
  * Zero-dependency, offline-capable Web Control Panel served directly by BotDaemonServer.
- * Supports two switchable UI design systems (with full Light/Dark adaptive themes):
- * 1) Classic (Apple HIG + Material Design 3: frosted glass, tonal surfaces, pill controls)
+ * Supports three switchable UI design systems (with full Light/Dark adaptive themes):
+ * 1) Classic (Apple HIG + M3 hybrid: frosted glass, tonal surfaces, pill controls)
  * 2) Miuix (Xiaomi HyperOS / Miuix: clean matte #F7F7F7 / pure OLED #000000 canvas,
- *    borderless flat white/charcoal squircle cards, #3482FF azure accent, MiSans typography,
- *    rounded-rectangle tactile buttons, SuperArrow inset lists, and spring transitions).
+ *    borderless flat white/charcoal squircle cards, #3482FF azure accent, MiSans typography)
+ * 3) Material 3 (Google Material You / M3 Expressive: #FEF7FF / #141218 tonal surface containers,
+ *    #6750A4 / #D0BCFF violet-indigo seed, #E8DEF8 navigation pill indicators, 28px expressive
+ *    cards, 8px M3 filter chips, outlined fields, and M3 inverse-surface snackbars).
  */
 export const CONTROL_PANEL_HTML = `<!doctype html>
 <html lang="zh-CN">
@@ -974,6 +976,389 @@ export const CONTROL_PANEL_HTML = `<!doctype html>
       background: var(--primary-tonal);
       color: var(--primary);
     }
+
+    /* =========================================================================
+       UI STYLE 3: MATERIAL 3 (Google Material You / M3 Expressive)
+       Activated via <html data-ui-style="material3"> — supports Light & Dark!
+       ========================================================================= */
+    :root[data-ui-style="material3"] {
+      --bg: #fef7ff;
+      --bg-mesh-1: transparent;
+      --bg-mesh-2: transparent;
+      --glass: #f3edf7;
+      --surface: #f7f2fa;
+      --surface-tonal: #ece6f0;
+      --surface-elevated: #e6e0e9;
+      --hairline: #cac4d0;
+      --hairline-strong: #79747e;
+      --text: #1d1b20;
+      --text-secondary: #49454f;
+      --text-tertiary: #79747e;
+      --primary: #6750a4;
+      --primary-hover: #5b4596;
+      --primary-tonal: #eaddff;
+      --primary-on: #ffffff;
+      --secondary: #625b71;
+      --secondary-tonal: #e8def8;
+      --ok: #146c2e;
+      --ok-tonal: #c4eed0;
+      --warn: #8a5100;
+      --warn-tonal: #ffdea8;
+      --danger: #b3261e;
+      --danger-tonal: #f9dedc;
+      --shadow-sm: 0 1px 2px rgba(29, 27, 32, 0.06), 0 1px 3px 1px rgba(29, 27, 32, 0.04);
+      --shadow-md: 0 2px 6px 2px rgba(29, 27, 32, 0.08), 0 1px 2px rgba(29, 27, 32, 0.08);
+      --radar-bg: #f3edf7;
+      --radar-ring: rgba(73, 69, 79, 0.18);
+      --radar-label: #49454f;
+      --radar-self: #6750a4;
+      --console-bg: #1d1b20;
+      --console-bar: #2b2930;
+      --console-border: rgba(202, 196, 208, 0.16);
+      --console-text: #e6e0e9;
+      --console-muted: #cac4d0;
+      --radius-xl: 28px;
+      --radius-lg: 20px;
+      --radius-md: 12px;
+      --radius-pill: 9999px;
+      --ease: cubic-bezier(0.2, 0, 0, 1);
+      --m3-on-primary-container: #21005d;
+      --m3-on-secondary-container: #1d192b;
+      --m3-inverse-surface: #322f35;
+      --m3-inverse-on-surface: #f5eff7;
+    }
+
+    :root[data-ui-style="material3"][data-theme="dark"] {
+      --bg: #141218;
+      --bg-mesh-1: transparent;
+      --bg-mesh-2: transparent;
+      --glass: #211f26;
+      --surface: #1d1b20;
+      --surface-tonal: #2b2930;
+      --surface-elevated: #36343b;
+      --hairline: #49454f;
+      --hairline-strong: #938f99;
+      --text: #e6e0e9;
+      --text-secondary: #cac4d0;
+      --text-tertiary: #938f99;
+      --primary: #d0bcff;
+      --primary-hover: #dfceff;
+      --primary-tonal: #4f378b;
+      --primary-on: #381e72;
+      --secondary: #ccc2dc;
+      --secondary-tonal: #4a4458;
+      --ok: #6dd58c;
+      --ok-tonal: #0f5223;
+      --warn: #ffb951;
+      --warn-tonal: #643b00;
+      --danger: #f2b8b5;
+      --danger-tonal: #8c1d18;
+      --shadow-sm: none;
+      --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.42);
+      --radar-bg: #1d1b20;
+      --radar-ring: rgba(202, 196, 208, 0.14);
+      --radar-label: #cac4d0;
+      --radar-self: #d0bcff;
+      --console-bg: #110f14;
+      --console-bar: #1d1b20;
+      --console-border: rgba(202, 196, 208, 0.12);
+      --console-text: #e6e0e9;
+      --console-muted: #938f99;
+      --m3-on-primary-container: #eaddff;
+      --m3-on-secondary-container: #e8def8;
+      --m3-inverse-surface: #e6e0e9;
+      --m3-inverse-on-surface: #322f35;
+    }
+
+    /* M3 Typography & Solid Tonal Canvas */
+    :root[data-ui-style="material3"] body {
+      font-family: "Google Sans", "Roboto", "Noto Sans SC", "PingFang SC", system-ui, sans-serif;
+      background-image: none;
+    }
+
+    /* M3 Top App Bar (Surface Container, no frosted blur) */
+    :root[data-ui-style="material3"] header.topbar {
+      background: var(--glass);
+      backdrop-filter: none;
+      -webkit-backdrop-filter: none;
+      border-bottom: 1px solid var(--hairline);
+    }
+    :root[data-ui-style="material3"] .brand-mark {
+      border-radius: 16px;
+      background: var(--primary-tonal);
+      color: var(--m3-on-primary-container);
+      box-shadow: none;
+    }
+    :root[data-ui-style="material3"] .brand-title {
+      font-size: 18px;
+      font-weight: 600;
+      letter-spacing: 0;
+    }
+
+    /* M3 Navigation Bar / Segmented Pill Indicators */
+    :root[data-ui-style="material3"] .segmented {
+      background: var(--surface);
+      border: 1px solid var(--hairline);
+      border-radius: 9999px;
+      padding: 4px;
+    }
+    :root[data-ui-style="material3"] .segmented button {
+      border-radius: 9999px;
+      color: var(--text-secondary);
+      font-weight: 600;
+    }
+    :root[data-ui-style="material3"] .segmented button.active {
+      background: var(--secondary-tonal);
+      color: var(--m3-on-secondary-container);
+      box-shadow: none;
+    }
+    :root[data-ui-style="material3"] .segmented.compact button {
+      padding: 5px 12px;
+      font-size: 12px;
+    }
+
+    /* M3 Expressive Tonal Cards */
+    :root[data-ui-style="material3"] .card,
+    :root[data-ui-style="material3"] .kpi-card {
+      background: var(--surface);
+      border: 1px solid var(--hairline);
+      border-radius: 28px;
+      box-shadow: none;
+    }
+    :root[data-ui-style="material3"] .kpi-card:hover {
+      background: var(--surface-tonal);
+      border-color: var(--hairline);
+      box-shadow: var(--shadow-sm);
+    }
+    :root[data-ui-style="material3"] .kpi-icon {
+      border-radius: 14px;
+      width: 34px;
+      height: 34px;
+      background: var(--primary-tonal);
+      color: var(--m3-on-primary-container);
+    }
+    :root[data-ui-style="material3"] .kpi-icon.ok {
+      background: var(--ok-tonal);
+      color: var(--ok);
+    }
+    :root[data-ui-style="material3"] .kpi-icon.purple {
+      background: var(--secondary-tonal);
+      color: var(--m3-on-secondary-container);
+    }
+    :root[data-ui-style="material3"] .kpi-icon.warn {
+      background: var(--warn-tonal);
+      color: var(--warn);
+    }
+    :root[data-ui-style="material3"] .card-title {
+      font-size: 16px;
+      font-weight: 600;
+      letter-spacing: 0;
+    }
+
+    /* M3 Pill Buttons with Tonal & Semantic Variants */
+    :root[data-ui-style="material3"] button.btn {
+      border-radius: 9999px;
+      min-height: 40px;
+      padding: 9px 18px;
+      background: var(--surface-tonal);
+      color: var(--text);
+      border: 1px solid var(--hairline);
+      font-weight: 600;
+    }
+    :root[data-ui-style="material3"] button.btn.filled {
+      background: var(--primary);
+      color: var(--primary-on);
+      border-color: transparent;
+      box-shadow: none;
+    }
+    :root[data-ui-style="material3"] button.btn.filled:hover:not(:disabled) {
+      background: var(--primary-hover);
+      box-shadow: var(--shadow-sm);
+    }
+    :root[data-ui-style="material3"] button.btn.tonal {
+      background: var(--secondary-tonal);
+      color: var(--m3-on-secondary-container);
+      border-color: transparent;
+    }
+    :root[data-ui-style="material3"] button.btn.ok {
+      background: var(--ok-tonal);
+      color: var(--ok);
+      border-color: transparent;
+    }
+    :root[data-ui-style="material3"] button.btn.danger {
+      background: var(--danger-tonal);
+      color: var(--danger);
+      border-color: transparent;
+    }
+    :root[data-ui-style="material3"] button.btn.icon-only {
+      width: 40px;
+      min-height: 40px;
+      padding: 0;
+      border-radius: 9999px;
+    }
+    :root[data-ui-style="material3"] button.btn.sm {
+      min-height: 34px;
+      padding: 6px 14px;
+      font-size: 12.5px;
+    }
+    :root[data-ui-style="material3"] button.btn.xs {
+      min-height: 28px;
+      padding: 3px 10px;
+      font-size: 11.5px;
+    }
+
+    /* M3 Primary-Container Hero Card */
+    :root[data-ui-style="material3"] .hero-card {
+      background: var(--primary-tonal);
+      border: 0;
+      border-radius: 24px;
+      padding: 16px 18px;
+    }
+    :root[data-ui-style="material3"] .hero-kicker,
+    :root[data-ui-style="material3"] .hero-title {
+      color: var(--m3-on-primary-container);
+    }
+    :root[data-ui-style="material3"] .hero-sub {
+      color: var(--m3-on-primary-container);
+      opacity: 0.84;
+    }
+
+    /* M3 Tonal Inset Groups & Vitals */
+    :root[data-ui-style="material3"] .inset-group,
+    :root[data-ui-style="material3"] .vital-box {
+      background: var(--surface-tonal);
+      border: 0;
+      border-radius: 18px;
+    }
+    :root[data-ui-style="material3"] .bar {
+      height: 6px;
+      border-radius: 9999px;
+      background: var(--surface-elevated);
+    }
+    :root[data-ui-style="material3"] .bar .hp { background: var(--danger); }
+    :root[data-ui-style="material3"] .bar .food { background: var(--warn); }
+    :root[data-ui-style="material3"] .progress-track {
+      height: 6px;
+      background: var(--secondary-tonal);
+    }
+    :root[data-ui-style="material3"] .progress-fill { background: var(--primary); }
+    :root[data-ui-style="material3"] .progress-fill.done { background: var(--ok); }
+    :root[data-ui-style="material3"] .progress-fill.fail { background: var(--danger); }
+
+    /* M3 Official 8px Filter Chips & Badges */
+    :root[data-ui-style="material3"] .chip {
+      border-radius: 8px;
+      border: 0;
+      padding: 4px 10px;
+    }
+    :root[data-ui-style="material3"] .filter-chip {
+      border-radius: 8px;
+      border: 1px solid var(--hairline-strong);
+      background: transparent;
+      color: var(--text-secondary);
+      padding: 6px 12px;
+    }
+    :root[data-ui-style="material3"] .filter-chip.on {
+      background: var(--ok-tonal);
+      border-color: transparent;
+      color: var(--ok);
+    }
+    :root[data-ui-style="material3"] .filter-chip.selected {
+      background: var(--secondary-tonal);
+      border-color: transparent;
+      color: var(--m3-on-secondary-container);
+    }
+    :root[data-ui-style="material3"] .pill {
+      border-radius: 8px;
+      border: 1px solid var(--hairline);
+      background: var(--surface);
+    }
+
+    /* M3 Outlined Text Fields & Selects */
+    :root[data-ui-style="material3"] input,
+    :root[data-ui-style="material3"] select,
+    :root[data-ui-style="material3"] textarea {
+      border-radius: 12px;
+      border: 1px solid var(--hairline-strong);
+      background-color: var(--bg);
+      min-height: 44px;
+      padding: 10px 14px;
+    }
+    :root[data-ui-style="material3"] select {
+      padding-right: 34px;
+    }
+    :root[data-ui-style="material3"] input:focus,
+    :root[data-ui-style="material3"] select:focus,
+    :root[data-ui-style="material3"] textarea:focus {
+      border-color: var(--primary);
+      box-shadow: inset 0 0 0 1px var(--primary);
+      background-color: var(--bg);
+    }
+    :root[data-ui-style="material3"] .composer input {
+      border-radius: 9999px;
+      padding-left: 16px;
+    }
+
+    /* M3 Bubbles, Item Cards, Dropzone, Dialog & Inverse-Surface Snackbar */
+    :root[data-ui-style="material3"] .msg-bubble,
+    :root[data-ui-style="material3"] .ai-bubble.bot {
+      background: var(--surface-tonal);
+      border: 0;
+      border-radius: 20px;
+    }
+    :root[data-ui-style="material3"] .msg-bubble.whisper {
+      background: var(--secondary-tonal);
+      color: var(--m3-on-secondary-container);
+      border: 0;
+    }
+    :root[data-ui-style="material3"] .ai-bubble.user {
+      background: var(--primary);
+      color: var(--primary-on);
+      border-radius: 20px;
+      border-bottom-right-radius: 6px;
+    }
+    :root[data-ui-style="material3"] .item-card {
+      background: var(--surface-tonal);
+      border: 0;
+      border-radius: 20px;
+    }
+    :root[data-ui-style="material3"] .item-card.active {
+      background: var(--ok-tonal);
+      box-shadow: inset 0 0 0 1.5px var(--ok);
+    }
+    :root[data-ui-style="material3"] .endpoint-strip,
+    :root[data-ui-style="material3"] .progress-box,
+    :root[data-ui-style="material3"] .radar-wrap {
+      border: 1px solid var(--hairline);
+      border-radius: 20px;
+    }
+    :root[data-ui-style="material3"] .dropzone {
+      border-radius: 24px;
+      border: 1.5px dashed var(--hairline-strong);
+      background: var(--surface-tonal);
+    }
+    :root[data-ui-style="material3"] .dropzone:hover,
+    :root[data-ui-style="material3"] .dropzone.drag {
+      border-color: var(--primary);
+      background: var(--primary-tonal);
+    }
+    :root[data-ui-style="material3"] #authBox {
+      background: var(--surface);
+      border: 0;
+      border-radius: 28px;
+      box-shadow: var(--shadow-md);
+    }
+    :root[data-ui-style="material3"] #toast {
+      background: var(--m3-inverse-surface);
+      color: var(--m3-inverse-on-surface);
+      border-radius: 12px;
+      padding: 12px 20px;
+    }
+    :root[data-ui-style="material3"] #uiStyleBtn {
+      background: var(--primary-tonal);
+      color: var(--m3-on-primary-container);
+      border-color: transparent;
+    }
   </style>
 </head>
 <body>
@@ -1032,7 +1417,7 @@ export const CONTROL_PANEL_HTML = `<!doctype html>
 
       <div class="topbar-actions">
         <button class="btn danger sm" onclick="callTool('mc_stop', {})">紧急停止</button>
-        <button id="uiStyleBtn" class="btn sm" title="在经典风格 (Apple+M3) 与 Miuix (HyperOS) 风格间切换" onclick="toggleUiStyle()" aria-label="切换 UI 风格">
+        <button id="uiStyleBtn" class="btn sm" title="循环切换 UI 风格：经典 (Apple+M3) / Miuix (HyperOS) / Material 3" onclick="toggleUiStyle()" aria-label="切换 UI 风格">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
           <span id="uiStyleLabel">经典</span>
         </button>
@@ -1607,15 +1992,28 @@ export const CONTROL_PANEL_HTML = `<!doctype html>
       applyTheme(rootEl.getAttribute('data-theme') === 'dark' ? 'light' : 'dark');
     }
 
-    // Dual UI Style management ('classic' Apple+M3 vs 'miuix' HyperOS) with localStorage & ?style= support
+    // Multi UI Style management ('classic' Apple+M3, 'miuix' HyperOS, 'material3' Google M3)
+    const UI_STYLE_ORDER = ['classic', 'miuix', 'material3'];
+    const UI_STYLE_LABELS = { classic: '经典', miuix: 'Miuix', material3: 'Material 3' };
+    const UI_STYLE_TOASTS = {
+      classic: '已切换至经典 (Apple + M3) 风格',
+      miuix: '已切换至 Miuix (HyperOS) 风格',
+      material3: '已切换至 Material 3 (Material You) 风格',
+    };
+    function normalizeUiStyle(raw) {
+      const v = String(raw || '').trim().toLowerCase();
+      if (v === 'miuix') return 'miuix';
+      if (v === 'material3' || v === 'm3' || v === 'material') return 'material3';
+      return 'classic';
+    }
     function syncUiStyleLabel(style) {
       const labelEl = document.getElementById('uiStyleLabel');
       const btnEl = document.getElementById('uiStyleBtn');
-      if (labelEl) labelEl.textContent = style === 'miuix' ? 'Miuix' : '经典';
-      if (btnEl) btnEl.setAttribute('aria-pressed', style === 'miuix' ? 'true' : 'false');
+      if (labelEl) labelEl.textContent = UI_STYLE_LABELS[style] || '经典';
+      if (btnEl) btnEl.setAttribute('aria-pressed', style === 'classic' ? 'false' : 'true');
     }
     function applyUiStyle(style, silent) {
-      const normalized = style === 'miuix' ? 'miuix' : 'classic';
+      const normalized = normalizeUiStyle(style);
       rootEl.setAttribute('data-ui-style', normalized);
       safeSetStorage('mc_acp_ui_style', normalized);
       syncUiStyleLabel(normalized);
@@ -1623,17 +2021,19 @@ export const CONTROL_PANEL_HTML = `<!doctype html>
         drawRadar(lastState);
       }
       if (!silent) {
-        showToast(normalized === 'miuix' ? '已切换至 Miuix (HyperOS) 风格' : '已切换至经典 (Apple + M3) 风格');
+        showToast(UI_STYLE_TOASTS[normalized] || UI_STYLE_TOASTS.classic);
       }
     }
     const qs = new URLSearchParams(location.search);
     const qsStyle = (qs.get('style') || '').toLowerCase();
-    const savedUiStyle = qsStyle === 'miuix' || qsStyle === 'classic'
-      ? qsStyle
-      : (safeGetStorage('mc_acp_ui_style') || 'classic');
+    const savedUiStyle = (qsStyle === 'miuix' || qsStyle === 'classic' || qsStyle === 'material3' || qsStyle === 'm3')
+      ? normalizeUiStyle(qsStyle)
+      : normalizeUiStyle(safeGetStorage('mc_acp_ui_style') || 'classic');
     applyUiStyle(savedUiStyle, true);
     function toggleUiStyle() {
-      applyUiStyle(rootEl.getAttribute('data-ui-style') === 'miuix' ? 'classic' : 'miuix', false);
+      const cur = normalizeUiStyle(rootEl.getAttribute('data-ui-style'));
+      const next = UI_STYLE_ORDER[(UI_STYLE_ORDER.indexOf(cur) + 1) % UI_STYLE_ORDER.length];
+      applyUiStyle(next, false);
     }
 
     if (qs.get('token')) {

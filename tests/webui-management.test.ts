@@ -205,6 +205,17 @@ describe('WebUI Management Upgrades (Probe, Modpack Bridge, Dynamic Connection &
     expect(CONTROL_PANEL_HTML).toContain(':root[data-ui-style="miuix"] select {\n      padding-right: 34px;');
     expect(CONTROL_PANEL_HTML).toContain(':root[data-ui-style="miuix"] .dropzone:hover');
     expect(CONTROL_PANEL_HTML).toContain(':root[data-ui-style="miuix"] .segmented.compact button');
+    // Ensure Material 3 (Material You) third UI style and semantic modifiers are also present
+    expect(CONTROL_PANEL_HTML).toContain('data-ui-style="material3"');
+    expect(CONTROL_PANEL_HTML).toContain("const UI_STYLE_ORDER = ['classic', 'miuix', 'material3'];");
+    expect(CONTROL_PANEL_HTML).toContain(':root[data-ui-style="material3"] button.btn.danger');
+    expect(CONTROL_PANEL_HTML).toContain(':root[data-ui-style="material3"] button.btn.ok');
+    expect(CONTROL_PANEL_HTML).toContain(':root[data-ui-style="material3"] .progress-fill.done');
+    expect(CONTROL_PANEL_HTML).toContain(':root[data-ui-style="material3"] .progress-fill.fail');
+    expect(CONTROL_PANEL_HTML).toContain(':root[data-ui-style="material3"] .msg-bubble.whisper');
+    expect(CONTROL_PANEL_HTML).toContain(':root[data-ui-style="material3"] select {\n      padding-right: 34px;');
+    expect(CONTROL_PANEL_HTML).toContain(':root[data-ui-style="material3"] .dropzone:hover');
+    expect(CONTROL_PANEL_HTML).toContain(':root[data-ui-style="material3"] .segmented.compact button');
   });
 
   it('extracts readable plain text from nested Minecraft JSON kick components', () => {
