@@ -4,13 +4,21 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonPrimitive;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.component.DataComponents;
@@ -20,22 +28,26 @@ import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.NumericTag;
 import net.minecraft.nbt.StringTag;
 import net.minecraft.nbt.Tag;
+import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.util.Mth;
 import net.minecraft.world.Container;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.component.CustomData;
 import net.minecraft.world.item.trading.Merchant;
 import net.minecraft.world.item.trading.MerchantOffer;
 import net.minecraft.world.item.trading.MerchantOffers;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.Property;
@@ -81,6 +93,22 @@ public final class ModpackAdapters {
             "confluence_scan",
             "confluence_interact",
             "tacz_inspect",
+            "tacz_shoot",
+            "tacz_reload",
+            "tacz_bolt",
+            "tacz_fire_mode",
+            "irons_status",
+            "irons_cast",
+            "slashblade_status",
+            "slashblade_art",
+            "revive_status",
+            "revive_player",
+            "revive_give_up",
+            "bd_list",
+            "bd_take",
+            "bd_store",
+            "ftb_quests_status",
+            "ftb_quests_claim",
             "backpack_inspect",
             "music_interact",
     };
@@ -127,6 +155,22 @@ public final class ModpackAdapters {
             case "confluence_scan" -> actionConfluenceScan(player, params);
             case "confluence_interact" -> actionConfluenceInteract(player, params);
             case "tacz_inspect" -> actionTaczInspect(player);
+            case "tacz_shoot" -> actionTaczShoot(player, params);
+            case "tacz_reload" -> actionTaczReload(player);
+            case "tacz_bolt" -> actionTaczBolt(player);
+            case "tacz_fire_mode" -> actionTaczFireMode(player);
+            case "irons_status" -> actionIronsStatus(player);
+            case "irons_cast" -> actionIronsCast(player, params);
+            case "slashblade_status" -> actionSlashBladeStatus(player);
+            case "slashblade_art" -> actionSlashBladeArt(player, params);
+            case "revive_status" -> actionReviveStatus(player, params);
+            case "revive_player" -> actionRevivePlayer(player, params);
+            case "revive_give_up" -> actionReviveGiveUp(player, params);
+            case "bd_list" -> actionBdList(player, params);
+            case "bd_take" -> actionBdTake(player, params);
+            case "bd_store" -> actionBdStore(player, params);
+            case "ftb_quests_status" -> actionFtbQuestsStatus(player, params);
+            case "ftb_quests_claim" -> actionFtbQuestsClaim(player, params);
             case "backpack_inspect" -> actionBackpackInspect(player, params);
             case "music_interact" -> actionMusicInteract(player, params);
             default -> null;
@@ -258,10 +302,15 @@ public final class ModpackAdapters {
         Map<String, List<String>> ecosystems = new LinkedHashMap<>();
         ecosystems.put("create", List.of("create", "railways", "create_connected", "create_biotech", "createbigcannons", "aeronautics", "offroad", "laowu"));
         ecosystems.put("yes_steve_model", List.of("yes_steve_model"));
-        ecosystems.put("touhou_little_maid", List.of("touhou_little_maid", "touhou_little_maid_spell", "touhou_maid_affection", "muhc"));
-        ecosystems.put("cooking_delight", List.of("farmersdelight", "kaleidoscope_cookery", "kaleidoscope_tavern", "kaleidoscope_world_liquor", "ends_delight", "oceansdelight", "veggiesdelight", "ramadandelight", "eternalappetite"));
+        ecosystems.put("touhou_little_maid", List.of("touhou_little_maid", "touhou_little_maid_spell", "touhou_maid_affection", "true_power_of_maid", "muhc"));
+        ecosystems.put("cooking_delight", List.of("farmersdelight", "culturaldelights", "mynethersdelight", "kaleidoscope_cookery", "kaleidoscope_tavern", "kaleidoscope_world_liquor", "ends_delight", "oceansdelight", "veggiesdelight", "ramadandelight", "eternalappetite"));
         ecosystems.put("confluence", List.of("confluence", "confluence_magic_lib", "terra_curio", "terra_entity", "curios"));
-        ecosystems.put("tacz_guns", List.of("tacz"));
+        ecosystems.put("tacz_guns", List.of("tacz", "lrtactical"));
+        ecosystems.put("irons_spellbooks", List.of("irons_spellbooks"));
+        ecosystems.put("slashblade", List.of("slashblade", "slashblade_resharped"));
+        ecosystems.put("player_revive", List.of("playerrevive"));
+        ecosystems.put("beyond_dimensions", List.of("beyonddimensions"));
+        ecosystems.put("ftb_quests", List.of("ftbquests", "ftbteams"));
         ecosystems.put("storage_utility", List.of("sophisticatedbackpacks", "sophisticatedcore", "carryon", "netmusic", "immersive_melodies", "lunavia", "naturescompass", "waystones", "ae2", "mekanism"));
 
         JsonObject detected = new JsonObject();
@@ -758,22 +807,45 @@ public final class ModpackAdapters {
         return AdapterResult.fail("No matching Confluence NPC or block found within range.", "NOT_FOUND");
     }
 
-    // ==================== 7. TACZ, Sophisticated Backpacks & Music Adapters ====================
+    // ==================== 7. TACZ, Iron's Spellbooks, SlashBlade, PlayerRevive, BeyondDimensions, FTB Quests, Backpacks & Music ====================
 
     private static AdapterResult actionTaczInspect(ServerPlayer player) {
         boolean loaded = ModList.get().isLoaded("tacz");
+        Class<?> iGunCls = findClass("com.tacz.guns.api.item.IGun");
         JsonArray guns = new JsonArray();
         Inventory inv = player.getInventory();
         for (int i = 0; i < inv.items.size(); i++) {
             ItemStack st = inv.getItem(i);
             if (st.isEmpty()) continue;
             String id = BuiltInRegistries.ITEM.getKey(st.getItem()).toString();
-            if (!id.startsWith("tacz:")) continue;
+            if (!id.startsWith("tacz:") && !id.startsWith("lrtactical:")) continue;
             JsonObject go = new JsonObject();
             go.addProperty("slot", i);
             go.addProperty("item", id);
             go.addProperty("name", st.getHoverName().getString());
             go.addProperty("count", st.getCount());
+            if (iGunCls != null) {
+                try {
+                    Object gun = iGunCls.getMethod("getIGunOrNull", ItemStack.class).invoke(null, st);
+                    if (gun != null) {
+                        go.addProperty("isGun", true);
+                        Object gunId = iGunCls.getMethod("getGunId", ItemStack.class).invoke(gun, st);
+                        if (gunId != null) go.addProperty("gunId", gunId.toString());
+                        Object ammo = iGunCls.getMethod("getCurrentAmmoCount", ItemStack.class).invoke(gun, st);
+                        if (ammo instanceof Number n) go.addProperty("ammo", n.intValue());
+                        Object fireMode = iGunCls.getMethod("getFireMode", ItemStack.class).invoke(gun, st);
+                        if (fireMode != null) go.addProperty("fireMode", fireMode.toString());
+                        try {
+                            Object inBarrel = iGunCls.getMethod("hasBulletInBarrel", ItemStack.class).invoke(gun, st);
+                            if (inBarrel instanceof Boolean b) go.addProperty("bulletInBarrel", b);
+                        } catch (Exception ignored) {
+                            // optional in older TACZ builds
+                        }
+                    }
+                } catch (Exception ignored) {
+                    // fallback to raw customData below
+                }
+            }
             CustomData cd = st.get(DataComponents.CUSTOM_DATA);
             if (cd != null) {
                 go.add("customData", tagToJson(cd.copyTag(), 0, 3));
@@ -782,8 +854,1073 @@ public final class ModpackAdapters {
         }
         JsonObject data = new JsonObject();
         data.addProperty("taczLoaded", loaded);
+        data.addProperty("lrtacticalLoaded", ModList.get().isLoaded("lrtactical"));
         data.add("taczItems", guns);
-        return AdapterResult.ok("TACZ loaded=" + loaded + ", found " + guns.size() + " TACZ item(s) in inventory.", data);
+        return AdapterResult.ok("TACZ loaded=" + loaded + ", found " + guns.size() + " TACZ/LRTactical item(s) in inventory.", data);
+    }
+
+    private static int ensureTaczGunInMainHand(ServerPlayer player, Class<?> iGunCls) {
+        ItemStack main = player.getMainHandItem();
+        if (!main.isEmpty() && isTaczGun(main, iGunCls)) return player.getInventory().selected;
+        Inventory inv = player.getInventory();
+        for (int i = 0; i < inv.items.size(); i++) {
+            ItemStack st = inv.getItem(i);
+            if (!st.isEmpty() && isTaczGun(st, iGunCls)) {
+                swapToMainHand(player, i);
+                return player.getInventory().selected;
+            }
+        }
+        return -1;
+    }
+
+    private static boolean isTaczGun(ItemStack stack, Class<?> iGunCls) {
+        if (iGunCls != null) {
+            try {
+                if (iGunCls.getMethod("getIGunOrNull", ItemStack.class).invoke(null, stack) != null) {
+                    return true;
+                }
+            } catch (Exception ignored) {
+                // fallback to item id check
+            }
+        }
+        String id = BuiltInRegistries.ITEM.getKey(stack.getItem()).toString();
+        return id.startsWith("tacz:") && id.contains("gun");
+    }
+
+    private static AdapterResult actionTaczShoot(ServerPlayer player, JsonObject params) {
+        if (!ModList.get().isLoaded("tacz")) {
+            return AdapterResult.fail("TACZ mod is not loaded on this server.", "MOD_NOT_LOADED");
+        }
+        Class<?> opCls = findClass("com.tacz.guns.api.entity.IGunOperator");
+        Class<?> iGunCls = findClass("com.tacz.guns.api.item.IGun");
+        if (opCls == null || iGunCls == null) {
+            return AdapterResult.fail("TACZ API classes (IGunOperator/IGun) were not found.", "API_UNAVAILABLE");
+        }
+        if (ensureTaczGunInMainHand(player, iGunCls) < 0) {
+            return AdapterResult.fail("No TACZ gun found in inventory.", "NO_GUN");
+        }
+        try {
+            Entity aimed = aimAtParamsTarget(player, params, 48.0);
+            Object op = opCls.getMethod("fromLivingEntity", LivingEntity.class).invoke(null, player);
+            if (op == null) {
+                return AdapterResult.fail("Could not acquire IGunOperator for bot player.", "OPERATOR_NULL");
+            }
+            Supplier<ItemStack> handSupplier = player::getMainHandItem;
+            try {
+                opCls.getMethod("draw", Supplier.class).invoke(op, handSupplier);
+            } catch (Exception ignored) {
+                // already drawn or signature mismatch
+            }
+            boolean aimFlag = getBool(params, "aim", true);
+            try {
+                opCls.getMethod("aim", boolean.class).invoke(op, aimFlag);
+            } catch (Exception ignored) {
+                // optional
+            }
+            int count = (int) Math.max(1, Math.min(5, getNum(params, "count", 1)));
+            float pitch = player.getXRot();
+            float yaw = player.getYRot();
+            Supplier<Float> pitchSup = () -> pitch;
+            Supplier<Float> yawSup = () -> yaw;
+            Method shootMethod = opCls.getMethod("shoot", Supplier.class, Supplier.class);
+            JsonArray results = new JsonArray();
+            for (int i = 0; i < count; i++) {
+                Object res = shootMethod.invoke(op, pitchSup, yawSup);
+                results.add(res != null ? res.toString() : "OK");
+            }
+            ItemStack main = player.getMainHandItem();
+            Object gun = iGunCls.getMethod("getIGunOrNull", ItemStack.class).invoke(null, main);
+            JsonObject data = new JsonObject();
+            data.add("shootResults", results);
+            data.addProperty("pitch", Math.round(pitch * 100.0) / 100.0);
+            data.addProperty("yaw", Math.round(yaw * 100.0) / 100.0);
+            if (aimed != null) data.addProperty("aimedTarget", aimed.getName().getString());
+            if (gun != null) {
+                Object ammo = iGunCls.getMethod("getCurrentAmmoCount", ItemStack.class).invoke(gun, main);
+                if (ammo instanceof Number n) data.addProperty("ammoRemaining", n.intValue());
+            }
+            return AdapterResult.ok("Fired TACZ gun " + count + " time(s): " + results, data);
+        } catch (Exception e) {
+            return AdapterResult.fail("TACZ shoot failed: " + unwrapMessage(e), "TACZ_ERROR");
+        }
+    }
+
+    private static AdapterResult actionTaczReload(ServerPlayer player) {
+        if (!ModList.get().isLoaded("tacz")) {
+            return AdapterResult.fail("TACZ mod is not loaded on this server.", "MOD_NOT_LOADED");
+        }
+        Class<?> opCls = findClass("com.tacz.guns.api.entity.IGunOperator");
+        Class<?> iGunCls = findClass("com.tacz.guns.api.item.IGun");
+        if (opCls == null || iGunCls == null) {
+            return AdapterResult.fail("TACZ API classes were not found.", "API_UNAVAILABLE");
+        }
+        if (ensureTaczGunInMainHand(player, iGunCls) < 0) {
+            return AdapterResult.fail("No TACZ gun found in inventory.", "NO_GUN");
+        }
+        try {
+            Object op = opCls.getMethod("fromLivingEntity", LivingEntity.class).invoke(null, player);
+            Supplier<ItemStack> handSupplier = player::getMainHandItem;
+            try {
+                opCls.getMethod("draw", Supplier.class).invoke(op, handSupplier);
+            } catch (Exception ignored) {
+            }
+            opCls.getMethod("reload").invoke(op);
+            return AdapterResult.ok("Triggered TACZ reload for " + player.getMainHandItem().getHoverName().getString() + ".", null);
+        } catch (Exception e) {
+            return AdapterResult.fail("TACZ reload failed: " + unwrapMessage(e), "TACZ_ERROR");
+        }
+    }
+
+    private static AdapterResult actionTaczBolt(ServerPlayer player) {
+        if (!ModList.get().isLoaded("tacz")) {
+            return AdapterResult.fail("TACZ mod is not loaded on this server.", "MOD_NOT_LOADED");
+        }
+        Class<?> opCls = findClass("com.tacz.guns.api.entity.IGunOperator");
+        Class<?> iGunCls = findClass("com.tacz.guns.api.item.IGun");
+        if (opCls == null || iGunCls == null) {
+            return AdapterResult.fail("TACZ API classes were not found.", "API_UNAVAILABLE");
+        }
+        if (ensureTaczGunInMainHand(player, iGunCls) < 0) {
+            return AdapterResult.fail("No TACZ gun found in inventory.", "NO_GUN");
+        }
+        try {
+            Object op = opCls.getMethod("fromLivingEntity", LivingEntity.class).invoke(null, player);
+            opCls.getMethod("bolt").invoke(op);
+            return AdapterResult.ok("Triggered TACZ bolt cycle for " + player.getMainHandItem().getHoverName().getString() + ".", null);
+        } catch (Exception e) {
+            return AdapterResult.fail("TACZ bolt failed: " + unwrapMessage(e), "TACZ_ERROR");
+        }
+    }
+
+    private static AdapterResult actionTaczFireMode(ServerPlayer player) {
+        if (!ModList.get().isLoaded("tacz")) {
+            return AdapterResult.fail("TACZ mod is not loaded on this server.", "MOD_NOT_LOADED");
+        }
+        Class<?> opCls = findClass("com.tacz.guns.api.entity.IGunOperator");
+        Class<?> iGunCls = findClass("com.tacz.guns.api.item.IGun");
+        if (opCls == null || iGunCls == null) {
+            return AdapterResult.fail("TACZ API classes were not found.", "API_UNAVAILABLE");
+        }
+        if (ensureTaczGunInMainHand(player, iGunCls) < 0) {
+            return AdapterResult.fail("No TACZ gun found in inventory.", "NO_GUN");
+        }
+        try {
+            Object op = opCls.getMethod("fromLivingEntity", LivingEntity.class).invoke(null, player);
+            opCls.getMethod("fireSelect").invoke(op);
+            ItemStack main = player.getMainHandItem();
+            Object gun = iGunCls.getMethod("getIGunOrNull", ItemStack.class).invoke(null, main);
+            Object mode = gun != null ? iGunCls.getMethod("getFireMode", ItemStack.class).invoke(gun, main) : null;
+            JsonObject data = new JsonObject();
+            if (mode != null) data.addProperty("fireMode", mode.toString());
+            return AdapterResult.ok("Switched TACZ fire mode -> " + (mode != null ? mode : "updated"), data);
+        } catch (Exception e) {
+            return AdapterResult.fail("TACZ fire mode switch failed: " + unwrapMessage(e), "TACZ_ERROR");
+        }
+    }
+
+    // ==================== 8. Iron's Spellbooks (铁魔法) Adapter ====================
+
+    private static AdapterResult actionIronsStatus(ServerPlayer player) {
+        if (!ModList.get().isLoaded("irons_spellbooks")) {
+            return AdapterResult.fail("Iron's Spellbooks is not loaded on this server.", "MOD_NOT_LOADED");
+        }
+        Class<?> magicDataCls = findClass("io.redspace.ironsspellbooks.api.magic.MagicData");
+        Class<?> selMgrCls = findClass("io.redspace.ironsspellbooks.api.magic.SpellSelectionManager");
+        Class<?> spellContCls = findClass("io.redspace.ironsspellbooks.api.spells.ISpellContainer");
+        if (magicDataCls == null) {
+            return AdapterResult.fail("Iron's Spellbooks MagicData class not found.", "API_UNAVAILABLE");
+        }
+        try {
+            Object magicData = magicDataCls.getMethod("getPlayerMagicData", LivingEntity.class).invoke(null, player);
+            JsonObject data = new JsonObject();
+            if (magicData != null) {
+                Object mana = magicDataCls.getMethod("getMana").invoke(magicData);
+                Object casting = magicDataCls.getMethod("isCasting").invoke(magicData);
+                Object castId = magicDataCls.getMethod("getCastingSpellId").invoke(magicData);
+                Object castRem = magicDataCls.getMethod("getCastDurationRemaining").invoke(magicData);
+                if (mana instanceof Number n) data.addProperty("mana", Math.round(n.doubleValue() * 10.0) / 10.0);
+                if (casting instanceof Boolean b) data.addProperty("isCasting", b);
+                if (castId != null && !castId.toString().isEmpty()) data.addProperty("castingSpellId", castId.toString());
+                if (castRem instanceof Number n) data.addProperty("castDurationRemaining", n.intValue());
+            }
+
+            JsonArray equippedSpells = new JsonArray();
+            if (selMgrCls != null) {
+                try {
+                    Object mgr = selMgrCls.getConstructor(Player.class).newInstance(player);
+                    Object listObj = selMgrCls.getMethod("getAllSpells").invoke(mgr);
+                    if (listObj instanceof List<?> opts) {
+                        for (int idx = 0; idx < opts.size(); idx++) {
+                            Object opt = opts.get(idx);
+                            if (opt == null) continue;
+                            JsonObject so = new JsonObject();
+                            so.addProperty("index", idx);
+                            Object spellData = getFieldValue(opt, "spellData");
+                            Object slotName = getFieldValue(opt, "slot");
+                            if (slotName != null) so.addProperty("slot", slotName.toString());
+                            if (spellData != null) {
+                                Object spell = spellData.getClass().getMethod("getSpell").invoke(spellData);
+                                Object level = spellData.getClass().getMethod("getLevel").invoke(spellData);
+                                int lvl = level instanceof Number n ? n.intValue() : 1;
+                                so.addProperty("level", lvl);
+                                if (spell != null) {
+                                    so.addProperty("spellId", String.valueOf(spell.getClass().getMethod("getSpellId").invoke(spell)));
+                                    so.addProperty("spellName", String.valueOf(spell.getClass().getMethod("getSpellName").invoke(spell)));
+                                    Object cost = spell.getClass().getMethod("getManaCost", int.class).invoke(spell, lvl);
+                                    if (cost instanceof Number n) so.addProperty("manaCost", n.intValue());
+                                }
+                            }
+                            equippedSpells.add(so);
+                        }
+                    }
+                } catch (Exception ignored) {
+                    // fallback to inventory scan below
+                }
+            }
+            data.add("equippedSpells", equippedSpells);
+
+            JsonArray invContainers = new JsonArray();
+            if (spellContCls != null) {
+                Inventory inv = player.getInventory();
+                for (int i = 0; i < inv.items.size(); i++) {
+                    ItemStack st = inv.getItem(i);
+                    if (st.isEmpty()) continue;
+                    Boolean isCont = (Boolean) spellContCls.getMethod("isSpellContainer", ItemStack.class).invoke(null, st);
+                    if (!Boolean.TRUE.equals(isCont)) continue;
+                    Object cont = spellContCls.getMethod("get", ItemStack.class).invoke(null, st);
+                    if (cont == null) continue;
+                    JsonObject co = new JsonObject();
+                    co.addProperty("slot", i);
+                    co.addProperty("item", BuiltInRegistries.ITEM.getKey(st.getItem()).toString());
+                    co.addProperty("name", st.getHoverName().getString());
+                    JsonArray spArr = new JsonArray();
+                    Object active = spellContCls.getMethod("getActiveSpells").invoke(cont);
+                    if (active instanceof List<?> slots) {
+                        for (Object ss : slots) {
+                            Object spell = ss.getClass().getMethod("getSpell").invoke(ss);
+                            Object lvlObj = ss.getClass().getMethod("getLevel").invoke(ss);
+                            if (spell != null) {
+                                JsonObject e = new JsonObject();
+                                e.addProperty("spellId", String.valueOf(spell.getClass().getMethod("getSpellId").invoke(spell)));
+                                e.addProperty("level", lvlObj instanceof Number n ? n.intValue() : 1);
+                                spArr.add(e);
+                            }
+                        }
+                    }
+                    co.add("spells", spArr);
+                    invContainers.add(co);
+                }
+            }
+            data.add("inventorySpellItems", invContainers);
+            return AdapterResult.ok(
+                    "Iron's Spellbooks: mana=" + (data.has("mana") ? data.get("mana").getAsString() : "?")
+                            + ", " + equippedSpells.size() + " equipped spell(s), " + invContainers.size() + " spell item(s) in inventory.",
+                    data
+            );
+        } catch (Exception e) {
+            return AdapterResult.fail("Iron's Spellbooks status failed: " + unwrapMessage(e), "IRONS_ERROR");
+        }
+    }
+
+    private static AdapterResult actionIronsCast(ServerPlayer player, JsonObject params) {
+        if (!ModList.get().isLoaded("irons_spellbooks")) {
+            return AdapterResult.fail("Iron's Spellbooks is not loaded on this server.", "MOD_NOT_LOADED");
+        }
+        Class<?> selMgrCls = findClass("io.redspace.ironsspellbooks.api.magic.SpellSelectionManager");
+        Class<?> spellContCls = findClass("io.redspace.ironsspellbooks.api.spells.ISpellContainer");
+        Class<?> castSourceCls = findClass("io.redspace.ironsspellbooks.api.spells.CastSource");
+        Class<?> abstractSpellCls = findClass("io.redspace.ironsspellbooks.api.spells.AbstractSpell");
+        if (castSourceCls == null || abstractSpellCls == null) {
+            return AdapterResult.fail("Iron's Spellbooks API classes not found.", "API_UNAVAILABLE");
+        }
+        String spellFilter = getStr(params, "spell", getStr(params, "name", "")).trim().toLowerCase(Locale.ROOT);
+        int requestedSlot = (int) getNum(params, "slot", -1);
+        boolean instant = getBool(params, "instant", false);
+
+        try {
+            Entity aimed = aimAtParamsTarget(player, params, 32.0);
+            Object chosenSpell = null;
+            int chosenLevel = 1;
+            Object chosenSource = null;
+            String chosenEquipSlot = "mainhand";
+            ItemStack chosenStack = player.getMainHandItem();
+
+            // 1) Try equipped spells via SpellSelectionManager (includes Curios spellbook + held items)
+            if (selMgrCls != null) {
+                Object mgr = selMgrCls.getConstructor(Player.class).newInstance(player);
+                Object listObj = selMgrCls.getMethod("getAllSpells").invoke(mgr);
+                if (listObj instanceof List<?> opts && !opts.isEmpty()) {
+                    for (int i = 0; i < opts.size(); i++) {
+                        Object opt = opts.get(i);
+                        if (opt == null) continue;
+                        Object sd = getFieldValue(opt, "spellData");
+                        if (sd == null) continue;
+                        Object sp = sd.getClass().getMethod("getSpell").invoke(sd);
+                        if (sp == null) continue;
+                        String spId = String.valueOf(sp.getClass().getMethod("getSpellId").invoke(sp)).toLowerCase(Locale.ROOT);
+                        String spName = String.valueOf(sp.getClass().getMethod("getSpellName").invoke(sp)).toLowerCase(Locale.ROOT);
+                        boolean match = (requestedSlot >= 0 && i == requestedSlot)
+                                || (requestedSlot < 0 && (spellFilter.isEmpty() || spId.contains(spellFilter) || spName.contains(spellFilter)));
+                        if (match) {
+                            chosenSpell = sp;
+                            Object lvl = sd.getClass().getMethod("getLevel").invoke(sd);
+                            chosenLevel = lvl instanceof Number n ? n.intValue() : 1;
+                            chosenSource = opt.getClass().getMethod("getCastSource").invoke(opt);
+                            Object slotObj = getFieldValue(opt, "slot");
+                            if (slotObj != null) chosenEquipSlot = slotObj.toString();
+                            break;
+                        }
+                    }
+                }
+            }
+
+            // 2) Fallback: scan inventory scrolls/spellbooks/imbued weapons
+            if (chosenSpell == null && spellContCls != null) {
+                Inventory inv = player.getInventory();
+                for (int i = 0; i < inv.items.size() && chosenSpell == null; i++) {
+                    ItemStack st = inv.getItem(i);
+                    if (st.isEmpty()) continue;
+                    Boolean isCont = (Boolean) spellContCls.getMethod("isSpellContainer", ItemStack.class).invoke(null, st);
+                    if (!Boolean.TRUE.equals(isCont)) continue;
+                    Object cont = spellContCls.getMethod("get", ItemStack.class).invoke(null, st);
+                    if (cont == null) continue;
+                    Object active = spellContCls.getMethod("getActiveSpells").invoke(cont);
+                    if (active instanceof List<?> slots) {
+                        for (Object ss : slots) {
+                            Object sp = ss.getClass().getMethod("getSpell").invoke(ss);
+                            if (sp == null) continue;
+                            String spId = String.valueOf(sp.getClass().getMethod("getSpellId").invoke(sp)).toLowerCase(Locale.ROOT);
+                            String spName = String.valueOf(sp.getClass().getMethod("getSpellName").invoke(sp)).toLowerCase(Locale.ROOT);
+                            if (spellFilter.isEmpty() || spId.contains(spellFilter) || spName.contains(spellFilter)) {
+                                swapToMainHand(player, i);
+                                chosenStack = player.getMainHandItem();
+                                chosenSpell = sp;
+                                Object lvl = ss.getClass().getMethod("getLevel").invoke(ss);
+                                chosenLevel = lvl instanceof Number n ? n.intValue() : 1;
+                                String itemId = BuiltInRegistries.ITEM.getKey(chosenStack.getItem()).toString();
+                                String srcName = itemId.contains("scroll") ? "SCROLL" : (itemId.contains("spell_book") ? "SPELLBOOK" : "SWORD");
+                                chosenSource = castSourceCls.getMethod("valueOf", String.class).invoke(null, srcName);
+                                chosenEquipSlot = "mainhand";
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (chosenSpell == null) {
+                return AdapterResult.fail("No matching Iron's Spellbooks spell found (filter='" + spellFilter + "', slot=" + requestedSlot + ").", "SPELL_NOT_FOUND");
+            }
+            if (chosenSource == null) {
+                chosenSource = castSourceCls.getMethod("valueOf", String.class).invoke(null, "SPELLBOOK");
+            }
+
+            String spellId = String.valueOf(abstractSpellCls.getMethod("getSpellId").invoke(chosenSpell));
+            boolean initiated;
+            if (instant) {
+                abstractSpellCls.getMethod("castSpell", Level.class, int.class, ServerPlayer.class, castSourceCls, boolean.class)
+                        .invoke(chosenSpell, player.serverLevel(), chosenLevel, player, chosenSource, true);
+                initiated = true;
+            } else {
+                Object ok = abstractSpellCls.getMethod(
+                        "attemptInitiateCast",
+                        ItemStack.class, int.class, Level.class, Player.class, castSourceCls, boolean.class, String.class
+                ).invoke(chosenSpell, chosenStack, chosenLevel, player.serverLevel(), player, chosenSource, true, chosenEquipSlot);
+                initiated = Boolean.TRUE.equals(ok);
+            }
+
+            JsonObject data = new JsonObject();
+            data.addProperty("spellId", spellId);
+            data.addProperty("level", chosenLevel);
+            data.addProperty("castSource", chosenSource.toString());
+            data.addProperty("initiated", initiated);
+            if (aimed != null) data.addProperty("aimedTarget", aimed.getName().getString());
+            return initiated
+                    ? AdapterResult.ok("Cast Iron's Spellbooks spell '" + spellId + "' (lv." + chosenLevel + ").", data)
+                    : AdapterResult.fail("Failed to initiate spell '" + spellId + "' (check mana, cooldown, or cast conditions).", "CAST_REJECTED");
+        } catch (Exception e) {
+            return AdapterResult.fail("Iron's Spellbooks cast failed: " + unwrapMessage(e), "IRONS_ERROR");
+        }
+    }
+
+    // ==================== 9. SlashBlade Resharped (拔刀剑) Adapter ====================
+
+    private static AdapterResult actionSlashBladeStatus(ServerPlayer player) {
+        boolean loaded = ModList.get().isLoaded("slashblade") || ModList.get().isLoaded("slashblade_resharped");
+        JsonArray blades = new JsonArray();
+        Inventory inv = player.getInventory();
+        for (int i = 0; i < inv.items.size(); i++) {
+            ItemStack st = inv.getItem(i);
+            if (st.isEmpty()) continue;
+            String id = BuiltInRegistries.ITEM.getKey(st.getItem()).toString();
+            if (!id.contains("slashblade")) continue;
+            JsonObject bo = new JsonObject();
+            bo.addProperty("slot", i);
+            bo.addProperty("item", id);
+            bo.addProperty("name", st.getHoverName().getString());
+            bo.addProperty("damage", st.getDamageValue());
+            bo.addProperty("maxDamage", st.getMaxDamage());
+
+            Object state = getSlashBladeState(st);
+            if (state != null) {
+                addReflectedProp(bo, "proudSoul", state, "getProudSoulCount");
+                addReflectedProp(bo, "killCount", state, "getKillCount");
+                addReflectedProp(bo, "refine", state, "getRefine");
+                addReflectedProp(bo, "broken", state, "isBroken");
+                addReflectedProp(bo, "slashArtsKey", state, "getSlashArtsKey");
+                addReflectedProp(bo, "comboSeq", state, "getComboSeq");
+            }
+            CustomData cd = st.get(DataComponents.CUSTOM_DATA);
+            if (cd != null && cd.copyTag().contains("bladeState")) {
+                bo.add("bladeStateNbt", tagToJson(cd.copyTag().get("bladeState"), 0, 3));
+            }
+            blades.add(bo);
+        }
+        JsonObject data = new JsonObject();
+        data.addProperty("slashbladeLoaded", loaded);
+        data.add("blades", blades);
+        return AdapterResult.ok("SlashBlade loaded=" + loaded + ", found " + blades.size() + " blade(s) in inventory.", data);
+    }
+
+    private static AdapterResult actionSlashBladeArt(ServerPlayer player, JsonObject params) {
+        if (!ModList.get().isLoaded("slashblade") && !ModList.get().isLoaded("slashblade_resharped")) {
+            return AdapterResult.fail("SlashBlade mod is not loaded on this server.", "MOD_NOT_LOADED");
+        }
+        int slot = findMatchingItemSlot(player.getInventory(), "slashblade");
+        if (slot < 0) {
+            return AdapterResult.fail("No SlashBlade found in inventory.", "NO_BLADE");
+        }
+        swapToMainHand(player, slot);
+        Entity aimed = aimAtParamsTarget(player, params, 16.0);
+        ItemStack blade = player.getMainHandItem();
+        String artsTypeStr = getStr(params, "artsType", "jackpot").trim().toLowerCase(Locale.ROOT);
+
+        try {
+            Object state = getSlashBladeState(blade);
+            if (state != null) {
+                Object slashArts = state.getClass().getMethod("getSlashArts").invoke(state);
+                Class<?> artsTypeCls = findClass("mods.flammpfeil.slashblade.slasharts.SlashArts$ArtsType");
+                if (slashArts != null && artsTypeCls != null) {
+                    String enumName = switch (artsTypeStr) {
+                        case "success" -> "Success";
+                        case "broken" -> "Broken";
+                        case "fail" -> "Fail";
+                        default -> "Jackpot";
+                    };
+                    Object artsEnum = artsTypeCls.getMethod("valueOf", String.class).invoke(null, enumName);
+                    Object comboRes = slashArts.getClass().getMethod("doArts", artsTypeCls, LivingEntity.class)
+                            .invoke(slashArts, artsEnum, player);
+                    if (comboRes instanceof ResourceLocation rl) {
+                        try {
+                            state.getClass().getMethod("updateComboSeq", LivingEntity.class, ResourceLocation.class)
+                                    .invoke(state, player, rl);
+                        } catch (Exception ignored) {
+                            // some versions apply combo internally in doArts
+                        }
+                    }
+                    player.swing(InteractionHand.MAIN_HAND, true);
+                    JsonObject data = new JsonObject();
+                    data.addProperty("artsType", enumName);
+                    if (comboRes != null) data.addProperty("comboResult", comboRes.toString());
+                    if (aimed != null) data.addProperty("aimedTarget", aimed.getName().getString());
+                    return AdapterResult.ok("Triggered SlashBlade art (" + enumName + ") -> " + (comboRes != null ? comboRes : "OK"), data);
+                }
+            }
+            // Fallback to standard right-click useItem + release
+            InteractionResult res = player.gameMode.useItem(player, player.serverLevel(), blade, InteractionHand.MAIN_HAND);
+            player.releaseUsingItem();
+            return AdapterResult.ok("Used SlashBlade via item interaction fallback -> " + res.name(), null);
+        } catch (Exception e) {
+            return AdapterResult.fail("SlashBlade art failed: " + unwrapMessage(e), "SLASHBLADE_ERROR");
+        }
+    }
+
+    private static Object getSlashBladeState(ItemStack stack) {
+        for (String clsName : new String[]{
+                "mods.flammpfeil.slashblade.item.ItemSlashBlade",
+                "mods.flammpfeil.slashblade.capability.slashblade.CapabilitySlashBlade"
+        }) {
+            Class<?> cls = findClass(clsName);
+            if (cls == null) continue;
+            try {
+                Field f = cls.getField("BLADESTATE");
+                Object cap = f.get(null);
+                if (cap == null) continue;
+                for (Method m : ItemStack.class.getMethods()) {
+                    if (m.getName().equals("getCapability") && m.getParameterCount() == 1
+                            && m.getParameterTypes()[0].isInstance(cap)) {
+                        Object res = m.invoke(stack, cap);
+                        if (res != null) return res;
+                    }
+                }
+            } catch (Exception ignored) {
+                // try next holder class
+            }
+        }
+        return null;
+    }
+
+    // ==================== 10. PlayerRevive (倒地救援) Adapter ====================
+
+    private static AdapterResult actionReviveStatus(ServerPlayer player, JsonObject params) {
+        if (!ModList.get().isLoaded("playerrevive")) {
+            return AdapterResult.fail("PlayerRevive mod is not loaded on this server.", "MOD_NOT_LOADED");
+        }
+        Class<?> srvCls = findClass("team.creative.playerrevive.server.PlayerReviveServer");
+        if (srvCls == null) {
+            return AdapterResult.fail("PlayerReviveServer class not found.", "API_UNAVAILABLE");
+        }
+        double radius = Math.max(4.0, Math.min(64.0, getNum(params, "radius", 24.0)));
+        try {
+            JsonObject selfObj = inspectBleedingPlayer(srvCls, player);
+            JsonArray nearbyDowned = new JsonArray();
+            for (ServerPlayer other : player.serverLevel().players()) {
+                if (other == player) continue;
+                double dist = other.distanceTo(player);
+                if (dist > radius) continue;
+                Boolean bleeding = (Boolean) srvCls.getMethod("isBleeding", Player.class).invoke(null, other);
+                if (Boolean.TRUE.equals(bleeding)) {
+                    JsonObject o = inspectBleedingPlayer(srvCls, other);
+                    o.addProperty("distance", Math.round(dist * 10.0) / 10.0);
+                    nearbyDowned.add(o);
+                }
+            }
+            JsonObject data = new JsonObject();
+            data.add("self", selfObj);
+            data.add("nearbyBleedingPlayers", nearbyDowned);
+            boolean selfBleeding = selfObj.has("isBleeding") && selfObj.get("isBleeding").getAsBoolean();
+            return AdapterResult.ok(
+                    "PlayerRevive: selfBleeding=" + selfBleeding + ", nearby downed players=" + nearbyDowned.size() + ".",
+                    data
+            );
+        } catch (Exception e) {
+            return AdapterResult.fail("PlayerRevive status failed: " + unwrapMessage(e), "REVIVE_ERROR");
+        }
+    }
+
+    private static JsonObject inspectBleedingPlayer(Class<?> srvCls, ServerPlayer target) throws Exception {
+        JsonObject o = new JsonObject();
+        o.addProperty("name", target.getName().getString());
+        o.addProperty("uuid", target.getStringUUID());
+        Boolean isBleeding = (Boolean) srvCls.getMethod("isBleeding", Player.class).invoke(null, target);
+        o.addProperty("isBleeding", Boolean.TRUE.equals(isBleeding));
+        Object bleed = srvCls.getMethod("getBleeding", Player.class).invoke(null, target);
+        if (bleed != null && Boolean.TRUE.equals(isBleeding)) {
+            addReflectedProp(o, "timeLeftTicks", bleed, "timeLeft");
+            addReflectedProp(o, "downedTimeTicks", bleed, "downedTime");
+            addReflectedProp(o, "progress", bleed, "getProgress");
+            addReflectedProp(o, "isSelfReviving", bleed, "isSelfReviving");
+            try {
+                Object helpers = bleed.getClass().getMethod("revivingPlayers").invoke(bleed);
+                if (helpers instanceof List<?> list) {
+                    JsonArray arr = new JsonArray();
+                    for (Object h : list) {
+                        if (h instanceof Player p) arr.add(p.getName().getString());
+                    }
+                    o.add("revivingPlayers", arr);
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return o;
+    }
+
+    private static AdapterResult actionRevivePlayer(ServerPlayer player, JsonObject params) {
+        if (!ModList.get().isLoaded("playerrevive")) {
+            return AdapterResult.fail("PlayerRevive mod is not loaded on this server.", "MOD_NOT_LOADED");
+        }
+        Class<?> srvCls = findClass("team.creative.playerrevive.server.PlayerReviveServer");
+        Class<?> helperPktCls = findClass("team.creative.playerrevive.packet.HelperPacket");
+        if (srvCls == null) {
+            return AdapterResult.fail("PlayerReviveServer class not found.", "API_UNAVAILABLE");
+        }
+        String filter = getStr(params, "target", getStr(params, "name", "")).trim().toLowerCase(Locale.ROOT);
+        boolean cancel = getBool(params, "cancel", false);
+        boolean instant = getBool(params, "instant", false);
+
+        try {
+            ServerPlayer target = null;
+            double bestDist = Double.MAX_VALUE;
+            for (ServerPlayer other : player.serverLevel().players()) {
+                if (other == player) continue;
+                Boolean bleeding = (Boolean) srvCls.getMethod("isBleeding", Player.class).invoke(null, other);
+                if (!Boolean.TRUE.equals(bleeding)) continue;
+                String name = other.getName().getString().toLowerCase(Locale.ROOT);
+                if (!filter.isEmpty() && !name.contains(filter)) continue;
+                double d = other.distanceTo(player);
+                if (d < bestDist) {
+                    bestDist = d;
+                    target = other;
+                }
+            }
+            if (target == null) {
+                return AdapterResult.fail("No bleeding player matching '" + filter + "' found in this dimension.", "NOT_FOUND");
+            }
+            if (!cancel && bestDist > 6.0) {
+                return AdapterResult.fail(
+                        "Player '" + target.getName().getString() + "' is " + Math.round(bestDist * 10.0) / 10.0
+                                + "m away; move within 6m before reviving.",
+                        "TOO_FAR"
+                );
+            }
+            if (player instanceof GeminiBotPlayer bot) bot.lookAtPos(target.getEyePosition());
+
+            if (instant && !cancel) {
+                srvCls.getMethod("revive", Player.class).invoke(null, target);
+                return AdapterResult.ok("Revived player '" + target.getName().getString() + "'.", inspectBleedingPlayer(srvCls, target));
+            }
+            if (helperPktCls != null) {
+                Object pkt = helperPktCls.getConstructor(UUID.class, boolean.class).newInstance(target.getUUID(), !cancel);
+                helperPktCls.getMethod("executeServer", ServerPlayer.class).invoke(pkt, player);
+                return AdapterResult.ok(
+                        (cancel ? "Stopped helping " : "Started reviving ") + "'" + target.getName().getString() + "'.",
+                        inspectBleedingPlayer(srvCls, target)
+                );
+            }
+            return AdapterResult.fail("PlayerRevive HelperPacket class not found.", "API_UNAVAILABLE");
+        } catch (Exception e) {
+            return AdapterResult.fail("PlayerRevive revive failed: " + unwrapMessage(e), "REVIVE_ERROR");
+        }
+    }
+
+    private static AdapterResult actionReviveGiveUp(ServerPlayer player, JsonObject params) {
+        if (!ModList.get().isLoaded("playerrevive")) {
+            return AdapterResult.fail("PlayerRevive mod is not loaded on this server.", "MOD_NOT_LOADED");
+        }
+        Class<?> srvCls = findClass("team.creative.playerrevive.server.PlayerReviveServer");
+        if (srvCls == null) {
+            return AdapterResult.fail("PlayerReviveServer class not found.", "API_UNAVAILABLE");
+        }
+        boolean selfRevive = getBool(params, "selfRevive", false);
+        try {
+            Boolean bleeding = (Boolean) srvCls.getMethod("isBleeding", Player.class).invoke(null, player);
+            if (!Boolean.TRUE.equals(bleeding)) {
+                return AdapterResult.fail("Bot is not currently bleeding/downed.", "NOT_BLEEDING");
+            }
+            if (selfRevive) {
+                Object bleed = srvCls.getMethod("getBleeding", Player.class).invoke(null, player);
+                if (bleed != null) {
+                    bleed.getClass().getMethod("startSelfRevive").invoke(bleed);
+                    return AdapterResult.ok("Started PlayerRevive self-revive.", inspectBleedingPlayer(srvCls, player));
+                }
+            }
+            Class<?> giveUpCls = findClass("team.creative.playerrevive.packet.GiveUpPacket");
+            if (giveUpCls != null) {
+                Object pkt = giveUpCls.getConstructor().newInstance();
+                giveUpCls.getMethod("executeServer", ServerPlayer.class).invoke(pkt, player);
+                return AdapterResult.ok("Triggered PlayerRevive give-up.", null);
+            }
+            srvCls.getMethod("kill", Player.class).invoke(null, player);
+            return AdapterResult.ok("Triggered PlayerRevive bleed-out.", null);
+        } catch (Exception e) {
+            return AdapterResult.fail("PlayerRevive give-up failed: " + unwrapMessage(e), "REVIVE_ERROR");
+        }
+    }
+
+    // ==================== 11. Beyond Dimensions (超越维度) Adapter ====================
+
+    private static Object getBeyondDimensionsStorage(ServerPlayer player) throws Exception {
+        Class<?> netCls = null;
+        for (String name : new String[]{
+                "com.wintercogs.beyonddimensions.DataBase.DimensionsNet",
+                "com.wintercogs.beyonddimensions.api.dimensionnet.DimensionsNet",
+                "com.wintercogs.beyonddimensions.common.dimensionnet.DimensionsNet"
+        }) {
+            netCls = findClass(name);
+            if (netCls != null) break;
+        }
+        if (netCls == null) return null;
+        Object net = null;
+        for (String mName : new String[]{"getPrimaryNetFromPlayer", "getNetFromPlayer"}) {
+            try {
+                Method m = netCls.getMethod(mName, Player.class);
+                net = m.invoke(null, player);
+                if (net != null) break;
+            } catch (NoSuchMethodException ignored) {
+            }
+        }
+        if (net == null) return null;
+        return net.getClass().getMethod("getUnifiedStorage").invoke(net);
+    }
+
+    private static AdapterResult actionBdList(ServerPlayer player, JsonObject params) {
+        if (!ModList.get().isLoaded("beyonddimensions")) {
+            return AdapterResult.fail("Beyond Dimensions mod is not loaded on this server.", "MOD_NOT_LOADED");
+        }
+        String query = getStr(params, "query", getStr(params, "filter", "")).trim().toLowerCase(Locale.ROOT);
+        int limit = (int) Math.max(1, Math.min(80, getNum(params, "limit", 40)));
+        try {
+            Object storage = getBeyondDimensionsStorage(player);
+            if (storage == null) {
+                return AdapterResult.fail("No Beyond Dimensions network bound to this bot player.", "NO_NETWORK");
+            }
+            Object entriesObj = invokeNoArg(storage, "getStorage");
+            JsonArray items = new JsonArray();
+            int totalTypes = 0;
+            if (entriesObj instanceof Iterable<?> iterable) {
+                for (Object entry : iterable) {
+                    if (entry == null) continue;
+                    totalTypes++;
+                    if (items.size() >= limit) continue;
+                    ItemStack sample = extractItemStackFromBdEntry(entry);
+                    long amount = extractAmountFromBdEntry(entry);
+                    if (sample == null || sample.isEmpty() || amount <= 0) continue;
+                    String id = BuiltInRegistries.ITEM.getKey(sample.getItem()).toString();
+                    String display = sample.getHoverName().getString();
+                    if (!query.isEmpty() && !id.toLowerCase(Locale.ROOT).contains(query)
+                            && !display.toLowerCase(Locale.ROOT).contains(query)) {
+                        continue;
+                    }
+                    JsonObject o = new JsonObject();
+                    o.addProperty("item", id);
+                    o.addProperty("name", display);
+                    o.addProperty("amount", amount);
+                    items.add(o);
+                }
+            }
+            JsonObject data = new JsonObject();
+            data.addProperty("totalTypes", totalTypes);
+            data.add("items", items);
+            return AdapterResult.ok("Beyond Dimensions network has " + totalTypes + " stored type(s); returned " + items.size() + " matching item(s).", data);
+        } catch (Exception e) {
+            return AdapterResult.fail("Beyond Dimensions list failed: " + unwrapMessage(e), "BD_ERROR");
+        }
+    }
+
+    private static AdapterResult actionBdTake(ServerPlayer player, JsonObject params) {
+        if (!ModList.get().isLoaded("beyonddimensions")) {
+            return AdapterResult.fail("Beyond Dimensions mod is not loaded on this server.", "MOD_NOT_LOADED");
+        }
+        String filter = getStr(params, "item", getStr(params, "query", "")).trim().toLowerCase(Locale.ROOT);
+        if (filter.isEmpty()) {
+            return AdapterResult.fail("Missing 'item' parameter for bd_take.", "INVALID_PARAMS");
+        }
+        int count = (int) Math.max(1, Math.min(256, getNum(params, "count", 64)));
+        try {
+            Object storage = getBeyondDimensionsStorage(player);
+            if (storage == null) {
+                return AdapterResult.fail("No Beyond Dimensions network bound to this bot player.", "NO_NETWORK");
+            }
+            Object entriesObj = invokeNoArg(storage, "getStorage");
+            if (!(entriesObj instanceof Iterable<?> iterable)) {
+                return AdapterResult.fail("Beyond Dimensions storage does not expose iterable entries.", "API_UNAVAILABLE");
+            }
+            for (Object entry : iterable) {
+                if (entry == null) continue;
+                ItemStack sample = extractItemStackFromBdEntry(entry);
+                long avail = extractAmountFromBdEntry(entry);
+                if (sample == null || sample.isEmpty() || avail <= 0) continue;
+                String id = BuiltInRegistries.ITEM.getKey(sample.getItem()).toString();
+                if (!id.toLowerCase(Locale.ROOT).contains(filter)
+                        && !sample.getHoverName().getString().toLowerCase(Locale.ROOT).contains(filter)) {
+                    continue;
+                }
+                long want = Math.min(count, avail);
+                Object keyObj = extractKeyFromBdEntry(entry);
+                Object extracted = invokeBdExtract(storage, keyObj, entry, want);
+                long got = extracted != null ? extractAmountFromBdEntry(extracted) : 0;
+                if (got <= 0) {
+                    return AdapterResult.fail("Failed to extract '" + id + "' from Beyond Dimensions storage.", "EXTRACT_FAILED");
+                }
+                long rem = got;
+                while (rem > 0) {
+                    int stackAmt = (int) Math.min(rem, sample.getMaxStackSize());
+                    ItemStack give = sample.copyWithCount(stackAmt);
+                    if (!player.getInventory().add(give)) player.drop(give, false, true);
+                    rem -= stackAmt;
+                }
+                JsonObject data = new JsonObject();
+                data.addProperty("item", id);
+                data.addProperty("extracted", got);
+                return AdapterResult.ok("Extracted " + got + "x " + id + " from Beyond Dimensions network.", data);
+            }
+            return AdapterResult.fail("No item matching '" + filter + "' found in Beyond Dimensions network.", "ITEM_NOT_FOUND");
+        } catch (Exception e) {
+            return AdapterResult.fail("Beyond Dimensions take failed: " + unwrapMessage(e), "BD_ERROR");
+        }
+    }
+
+    private static AdapterResult actionBdStore(ServerPlayer player, JsonObject params) {
+        if (!ModList.get().isLoaded("beyonddimensions")) {
+            return AdapterResult.fail("Beyond Dimensions mod is not loaded on this server.", "MOD_NOT_LOADED");
+        }
+        String filter = getStr(params, "item", getStr(params, "query", "")).trim().toLowerCase(Locale.ROOT);
+        int count = (int) Math.max(1, Math.min(2304, getNum(params, "count", 64)));
+        try {
+            Object storage = getBeyondDimensionsStorage(player);
+            if (storage == null) {
+                return AdapterResult.fail("No Beyond Dimensions network bound to this bot player.", "NO_NETWORK");
+            }
+            Inventory inv = player.getInventory();
+            int deposited = 0;
+            for (int i = 0; i < inv.items.size() && deposited < count; i++) {
+                ItemStack st = inv.getItem(i);
+                if (st.isEmpty()) continue;
+                String id = BuiltInRegistries.ITEM.getKey(st.getItem()).toString().toLowerCase(Locale.ROOT);
+                if (filter.isEmpty()) {
+                    if (i != inv.selected) continue;
+                } else if (!id.contains(filter)) {
+                    continue;
+                }
+                int toMove = Math.min(st.getCount(), count - deposited);
+                long leftover = invokeBdInsert(storage, st.copyWithCount(toMove), toMove);
+                int inserted = (int) Math.max(0, toMove - leftover);
+                if (inserted > 0) {
+                    st.shrink(inserted);
+                    deposited += inserted;
+                }
+            }
+            if (deposited <= 0) {
+                return AdapterResult.fail("Could not deposit matching item(s) into Beyond Dimensions network.", "STORE_NONE");
+            }
+            JsonObject data = new JsonObject();
+            data.addProperty("deposited", deposited);
+            return AdapterResult.ok("Deposited " + deposited + " item(s) into Beyond Dimensions network.", data);
+        } catch (Exception e) {
+            return AdapterResult.fail("Beyond Dimensions store failed: " + unwrapMessage(e), "BD_ERROR");
+        }
+    }
+
+    private static Object extractKeyFromBdEntry(Object entry) {
+        Object k = invokeNoArg(entry, "key");
+        if (k != null) return k;
+        k = invokeNoArg(entry, "getKey");
+        if (k != null) return k;
+        return entry;
+    }
+
+    private static ItemStack extractItemStackFromBdEntry(Object entry) {
+        Object key = extractKeyFromBdEntry(entry);
+        for (Object target : new Object[]{key, entry}) {
+            if (target == null) continue;
+            for (String mName : new String[]{"copyStack", "getReadOnlyStack", "getStack", "toStack"}) {
+                Object res = invokeNoArg(target, mName);
+                if (res instanceof ItemStack st) return st;
+            }
+        }
+        return ItemStack.EMPTY;
+    }
+
+    private static long extractAmountFromBdEntry(Object entry) {
+        if (entry instanceof Number n) return n.longValue();
+        for (String mName : new String[]{"amount", "getStackAmount", "getAmount", "count"}) {
+            Object res = invokeNoArg(entry, mName);
+            if (res instanceof Number n) return n.longValue();
+        }
+        return 0L;
+    }
+
+    private static Object invokeBdExtract(Object storage, Object keyObj, Object entryObj, long amount) throws Exception {
+        for (Method m : storage.getClass().getMethods()) {
+            if (!m.getName().equals("extract")) continue;
+            Class<?>[] pt = m.getParameterTypes();
+            if (pt.length == 3 && pt[1] == long.class && pt[2] == boolean.class && keyObj != null && pt[0].isInstance(keyObj)) {
+                return m.invoke(storage, keyObj, amount, false);
+            }
+            if (pt.length == 2 && pt[1] == boolean.class && entryObj != null && pt[0].isInstance(entryObj)) {
+                // Legacy IStackType(stack, amount) path: try copyWithCount if available
+                Object sized = entryObj;
+                try {
+                    Method cw = entryObj.getClass().getMethod("copyWithCount", long.class);
+                    sized = cw.invoke(entryObj, amount);
+                } catch (Exception ignored) {
+                }
+                return m.invoke(storage, sized, false);
+            }
+        }
+        return null;
+    }
+
+    private static long invokeBdInsert(Object storage, ItemStack stack, long amount) throws Exception {
+        Object itemKey = null;
+        for (String clsName : new String[]{
+                "com.wintercogs.beyonddimensions.api.storage.key.impl.ItemStackKey",
+                "com.wintercogs.beyonddimensions.DataBase.Stack.ItemStackKey",
+                "com.wintercogs.beyonddimensions.DataBase.Stack.ItemStackType"
+        }) {
+            Class<?> cls = findClass(clsName);
+            if (cls == null) continue;
+            try {
+                Constructor<?> c = cls.getConstructor(ItemStack.class);
+                itemKey = c.newInstance(stack);
+                break;
+            } catch (Exception ignored) {
+            }
+            try {
+                Constructor<?> c = cls.getConstructor(ItemStack.class, long.class);
+                itemKey = c.newInstance(stack, amount);
+                break;
+            } catch (Exception ignored) {
+            }
+        }
+        if (itemKey == null) return amount;
+        for (Method m : storage.getClass().getMethods()) {
+            if (!m.getName().equals("insert")) continue;
+            Class<?>[] pt = m.getParameterTypes();
+            if (pt.length == 3 && pt[1] == long.class && pt[2] == boolean.class && pt[0].isInstance(itemKey)) {
+                Object rem = m.invoke(storage, itemKey, amount, false);
+                return extractAmountFromBdEntry(rem);
+            }
+            if (pt.length == 2 && pt[1] == boolean.class && pt[0].isInstance(itemKey)) {
+                Object rem = m.invoke(storage, itemKey, false);
+                return extractAmountFromBdEntry(rem);
+            }
+        }
+        return amount;
+    }
+
+    // ==================== 12. FTB Quests Adapter ====================
+
+    private static AdapterResult actionFtbQuestsStatus(ServerPlayer player, JsonObject params) {
+        if (!ModList.get().isLoaded("ftbquests")) {
+            return AdapterResult.fail("FTB Quests mod is not loaded on this server.", "MOD_NOT_LOADED");
+        }
+        Class<?> sqfCls = findClass("dev.ftb.mods.ftbquests.quest.ServerQuestFile");
+        Class<?> teamDataCls = findClass("dev.ftb.mods.ftbquests.quest.TeamData");
+        Class<?> questObjCls = findClass("dev.ftb.mods.ftbquests.quest.QuestObject");
+        Class<?> rewardCls = findClass("dev.ftb.mods.ftbquests.quest.reward.Reward");
+        if (sqfCls == null || teamDataCls == null || questObjCls == null || rewardCls == null) {
+            return AdapterResult.fail("FTB Quests API classes not found.", "API_UNAVAILABLE");
+        }
+        String filter = getStr(params, "filter", "unclaimed").trim().toLowerCase(Locale.ROOT);
+        int limit = (int) Math.max(1, Math.min(50, getNum(params, "limit", 30)));
+        try {
+            Optional<?> optFile = (Optional<?>) sqfCls.getMethod("getInstance").invoke(null);
+            if (optFile == null || optFile.isEmpty()) {
+                return AdapterResult.fail("ServerQuestFile instance is not loaded.", "NOT_LOADED");
+            }
+            Object questFile = optFile.get();
+            Object teamData = teamDataCls.getMethod("get", Player.class).invoke(null, player);
+            if (teamData == null) {
+                return AdapterResult.fail("Could not find FTB Quests TeamData for bot player.", "NO_TEAM_DATA");
+            }
+
+            Method isCompletedM = teamDataCls.getMethod("isCompleted", questObjCls);
+            Method getRelProgM = teamDataCls.getMethod("getRelativeProgress", questObjCls);
+            Method isReadyM = teamDataCls.getMethod("isRewardReadyToClaim", UUID.class, rewardCls);
+
+            int[] stats = new int[3]; // total, completed, unclaimedRewards
+            JsonArray list = new JsonArray();
+            UUID playerId = player.getUUID();
+
+            Consumer<Object> visitor = quest -> {
+                if (quest == null) return;
+                stats[0]++;
+                try {
+                    boolean completed = Boolean.TRUE.equals(isCompletedM.invoke(teamData, quest));
+                    if (completed) stats[1]++;
+                    int progress = ((Number) getRelProgM.invoke(teamData, quest)).intValue();
+                    Collection<?> rewards = (Collection<?>) quest.getClass().getMethod("getRewards").invoke(quest);
+                    JsonArray unclaimedArr = new JsonArray();
+                    if (rewards != null) {
+                        for (Object r : rewards) {
+                            if (Boolean.TRUE.equals(isReadyM.invoke(teamData, playerId, r))) {
+                                stats[2]++;
+                                JsonObject ro = new JsonObject();
+                                ro.addProperty("code", String.valueOf(r.getClass().getMethod("getCodeString").invoke(r)));
+                                Object titleObj = r.getClass().getMethod("getTitle").invoke(r);
+                                ro.addProperty("title", titleObj instanceof Component c ? c.getString() : String.valueOf(titleObj));
+                                unclaimedArr.add(ro);
+                            }
+                        }
+                    }
+                    if (list.size() >= limit) return;
+                    Object qTitleObj = quest.getClass().getMethod("getTitle").invoke(quest);
+                    String qTitle = qTitleObj instanceof Component c ? c.getString() : String.valueOf(qTitleObj);
+                    boolean include = switch (filter) {
+                        case "all" -> true;
+                        case "completed" -> completed;
+                        case "in_progress" -> !completed && progress > 0;
+                        case "unclaimed" -> unclaimedArr.size() > 0;
+                        default -> qTitle.toLowerCase(Locale.ROOT).contains(filter);
+                    };
+                    if (!include) return;
+                    JsonObject qo = new JsonObject();
+                    qo.addProperty("code", String.valueOf(quest.getClass().getMethod("getCodeString").invoke(quest)));
+                    qo.addProperty("title", qTitle);
+                    qo.addProperty("completed", completed);
+                    qo.addProperty("progress", progress);
+                    if (unclaimedArr.size() > 0) qo.add("unclaimedRewards", unclaimedArr);
+                    list.add(qo);
+                } catch (Exception ignored) {
+                }
+            };
+            questFile.getClass().getMethod("forAllQuests", Consumer.class).invoke(questFile, visitor);
+
+            JsonObject data = new JsonObject();
+            data.addProperty("totalQuests", stats[0]);
+            data.addProperty("completedQuests", stats[1]);
+            data.addProperty("unclaimedRewards", stats[2]);
+            data.addProperty("filter", filter);
+            data.add("quests", list);
+            return AdapterResult.ok(
+                    "FTB Quests: " + stats[1] + "/" + stats[0] + " completed, " + stats[2] + " unclaimed reward(s).",
+                    data
+            );
+        } catch (Exception e) {
+            return AdapterResult.fail("FTB Quests status failed: " + unwrapMessage(e), "FTB_QUESTS_ERROR");
+        }
+    }
+
+    private static AdapterResult actionFtbQuestsClaim(ServerPlayer player, JsonObject params) {
+        if (!ModList.get().isLoaded("ftbquests")) {
+            return AdapterResult.fail("FTB Quests mod is not loaded on this server.", "MOD_NOT_LOADED");
+        }
+        Class<?> sqfCls = findClass("dev.ftb.mods.ftbquests.quest.ServerQuestFile");
+        Class<?> teamDataCls = findClass("dev.ftb.mods.ftbquests.quest.TeamData");
+        Class<?> rewardCls = findClass("dev.ftb.mods.ftbquests.quest.reward.Reward");
+        if (sqfCls == null || teamDataCls == null || rewardCls == null) {
+            return AdapterResult.fail("FTB Quests API classes not found.", "API_UNAVAILABLE");
+        }
+        String targetCode = getStr(params, "rewardId", getStr(params, "questId", "")).trim().toLowerCase(Locale.ROOT);
+        try {
+            Optional<?> optFile = (Optional<?>) sqfCls.getMethod("getInstance").invoke(null);
+            if (optFile == null || optFile.isEmpty()) {
+                return AdapterResult.fail("ServerQuestFile instance is not loaded.", "NOT_LOADED");
+            }
+            Object questFile = optFile.get();
+            Object teamData = teamDataCls.getMethod("get", Player.class).invoke(null, player);
+            if (teamData == null) {
+                return AdapterResult.fail("Could not find FTB Quests TeamData for bot player.", "NO_TEAM_DATA");
+            }
+
+            Method isReadyM = teamDataCls.getMethod("isRewardReadyToClaim", UUID.class, rewardCls);
+            Method claimM = teamDataCls.getMethod("claimReward", ServerPlayer.class, rewardCls, boolean.class);
+            UUID playerId = player.getUUID();
+            JsonArray claimed = new JsonArray();
+
+            Consumer<Object> visitor = quest -> {
+                if (quest == null) return;
+                try {
+                    String qCode = String.valueOf(quest.getClass().getMethod("getCodeString").invoke(quest)).toLowerCase(Locale.ROOT);
+                    Collection<?> rewards = (Collection<?>) quest.getClass().getMethod("getRewards").invoke(quest);
+                    if (rewards == null) return;
+                    for (Object r : rewards) {
+                        if (!Boolean.TRUE.equals(isReadyM.invoke(teamData, playerId, r))) continue;
+                        String rCode = String.valueOf(r.getClass().getMethod("getCodeString").invoke(r)).toLowerCase(Locale.ROOT);
+                        if (!targetCode.isEmpty() && !rCode.equals(targetCode) && !qCode.equals(targetCode)) continue;
+                        if (targetCode.isEmpty()) {
+                            Boolean excl = (Boolean) rewardCls.getMethod("getExcludeFromClaimAll").invoke(r);
+                            if (Boolean.TRUE.equals(excl)) continue;
+                        }
+                        claimM.invoke(teamData, player, r, true);
+                        Object titleObj = r.getClass().getMethod("getTitle").invoke(r);
+                        claimed.add(rCode + ": " + (titleObj instanceof Component c ? c.getString() : String.valueOf(titleObj)));
+                    }
+                } catch (Exception ignored) {
+                }
+            };
+            questFile.getClass().getMethod("forAllQuests", Consumer.class).invoke(questFile, visitor);
+
+            JsonObject data = new JsonObject();
+            data.addProperty("claimedCount", claimed.size());
+            data.add("claimed", claimed);
+            return claimed.size() > 0
+                    ? AdapterResult.ok("Claimed " + claimed.size() + " FTB Quest reward(s).", data)
+                    : AdapterResult.fail("No ready-to-claim FTB Quest rewards found.", "NONE_CLAIMABLE");
+        } catch (Exception e) {
+            return AdapterResult.fail("FTB Quests claim failed: " + unwrapMessage(e), "FTB_QUESTS_ERROR");
+        }
     }
 
     private static AdapterResult actionBackpackInspect(ServerPlayer player, JsonObject params) {
@@ -1128,5 +2265,112 @@ public final class ModpackAdapters {
         } catch (Exception e) {
             return fallback;
         }
+    }
+
+    private static boolean getBool(JsonObject o, String key, boolean fallback) {
+        if (o == null || !o.has(key) || o.get(key).isJsonNull()) return fallback;
+        try {
+            return o.get(key).getAsBoolean();
+        } catch (Exception e) {
+            return fallback;
+        }
+    }
+
+    private static Class<?> findClass(String className) {
+        try {
+            return Class.forName(className);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static Object getFieldValue(Object target, String fieldName) {
+        if (target == null) return null;
+        try {
+            Field f = target.getClass().getField(fieldName);
+            return f.get(target);
+        } catch (Exception e) {
+            try {
+                Field f = target.getClass().getDeclaredField(fieldName);
+                f.setAccessible(true);
+                return f.get(target);
+            } catch (Exception ignored) {
+                return null;
+            }
+        }
+    }
+
+    private static Object invokeNoArg(Object target, String methodName) {
+        if (target == null) return null;
+        try {
+            Method m = target.getClass().getMethod(methodName);
+            return m.invoke(target);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static void addReflectedProp(JsonObject out, String key, Object target, String methodName) {
+        Object val = invokeNoArg(target, methodName);
+        if (val == null) return;
+        if (val instanceof Number n) {
+            out.addProperty(key, n);
+        } else if (val instanceof Boolean b) {
+            out.addProperty(key, b);
+        } else {
+            out.addProperty(key, val.toString());
+        }
+    }
+
+    private static String unwrapMessage(Throwable t) {
+        Throwable cur = t;
+        while (cur.getCause() != null && cur.getCause() != cur) {
+            cur = cur.getCause();
+        }
+        String msg = cur.getMessage();
+        return (msg == null || msg.isBlank()) ? cur.getClass().getSimpleName() : msg;
+    }
+
+    private static Entity aimAtParamsTarget(ServerPlayer player, JsonObject params, double radius) {
+        if (params == null) return null;
+        if (params.has("x") && params.has("y") && params.has("z")) {
+            Vec3 dst = new Vec3(getNum(params, "x", player.getX()), getNum(params, "y", player.getEyeY()), getNum(params, "z", player.getZ()));
+            aimAtVec(player, dst);
+            return null;
+        }
+        String filter = getStr(params, "target", getStr(params, "entityName", "")).trim().toLowerCase(Locale.ROOT);
+        if (filter.isEmpty()) return null;
+        List<Entity> ents = player.serverLevel().getEntities(
+                player,
+                player.getBoundingBox().inflate(radius),
+                e -> e != player && e.isAlive() && e instanceof LivingEntity
+        );
+        ents.sort(Comparator.comparingDouble(e -> e.distanceToSqr(player)));
+        for (Entity e : ents) {
+            String type = BuiltInRegistries.ENTITY_TYPE.getKey(e.getType()).toString().toLowerCase(Locale.ROOT);
+            String name = e.getName().getString().toLowerCase(Locale.ROOT);
+            if (type.contains(filter) || name.contains(filter)) {
+                aimAtVec(player, e.getEyePosition());
+                return e;
+            }
+        }
+        return null;
+    }
+
+    private static void aimAtVec(ServerPlayer player, Vec3 targetPos) {
+        if (player instanceof GeminiBotPlayer bot) {
+            bot.lookAtPos(targetPos);
+            return;
+        }
+        Vec3 eye = player.getEyePosition();
+        double dx = targetPos.x - eye.x;
+        double dy = targetPos.y - eye.y;
+        double dz = targetPos.z - eye.z;
+        double horiz = Math.sqrt(dx * dx + dz * dz);
+        float yaw = (float) (Mth.atan2(dz, dx) * (180.0 / Math.PI)) - 90.0f;
+        float pitch = (float) (-(Mth.atan2(dy, horiz) * (180.0 / Math.PI)));
+        player.setYRot(yaw);
+        player.setYHeadRot(yaw);
+        player.setXRot(Mth.clamp(pitch, -90.0f, 90.0f));
     }
 }
