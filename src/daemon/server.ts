@@ -25,6 +25,7 @@ import {
 } from './modpack-analyzer.js';
 import {
   BridgeBuildManager,
+  type BridgeAdaptMode,
   type BridgeOutputFormat,
 } from './bridge-builder.js';
 import { CONTROL_PANEL_HTML } from './panel-html.js';
@@ -678,6 +679,14 @@ export class BotDaemonServer {
       if (method === 'POST' && pathname === '/api/mod-bridge/jobs') {
         const body = await readJsonBody(req);
         const format: BridgeOutputFormat = body.format === 'zip' ? 'zip' : 'jar';
+        const rawAdapt = typeof body.adaptMode === 'string' ? body.adaptMode.toLowerCase() : 'standard';
+        const adaptMode: BridgeAdaptMode =
+          rawAdapt === 'runtime_probe' || rawAdapt === 'auto_generate' ? rawAdapt : 'standard';
+        const modpackName =
+          typeof body.modpackName === 'string' && body.modpackName.trim() ? body.modpackName.trim() : undefined;
+        const modpackMods = Array.isArray(body.modpackMods)
+          ? body.modpackMods.filter((m): m is string => typeof m === 'string' && m.trim().length > 0).slice(0, 300)
+          : undefined;
         const rawLoader = typeof body.loader === 'string' ? body.loader.toLowerCase() : 'neoforge';
         const loader: ModLoaderName =
           rawLoader === 'fabric' || rawLoader === 'forge' || rawLoader === 'neoforge'
@@ -702,16 +711,19 @@ export class BotDaemonServer {
 
         const job = this.bridgeBuilder.startJob({
           format,
+          adaptMode,
           loader,
           mcVersion,
           wsUrl,
           token,
           botUsername,
+          modpackName,
+          modpackMods,
         });
         this.recordLog(
           'bridge',
           'info',
-          `已创建 Bridge 生成任务 #${job.id} (${loader.toUpperCase()} ${mcVersion} · .${format})`,
+          `已创建 Bridge 生成任务 #${job.id} (${loader.toUpperCase()} ${mcVersion} · ${adaptMode} · .${format})`,
           `wsUrl=${wsUrl}, bot=${botUsername}`
         );
         sendJson(res, 202, { ok: true, job });

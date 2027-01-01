@@ -20,6 +20,8 @@ public final class BridgeConfig {
     public String token = "CHANGE_ME_TO_MOD_BRIDGE_TOKEN";
     public String botUsername = "GeminiPlayer";
     public int syncIntervalTicks = 20;
+    public String adaptMode = "standard";
+    public boolean enableRuntimeProbe = false;
 
     private static BridgeConfig loadEmbeddedDefaults() {
         try (InputStream in = BridgeConfig.class.getResourceAsStream(EMBEDDED_DEFAULTS_RESOURCE)) {

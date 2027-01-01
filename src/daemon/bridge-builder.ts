@@ -11,12 +11,15 @@ import {
 } from '../bridge/version-compat.js';
 import {
   appendOrReplaceZipEntries,
+  generateAutoModpackAdapterJava,
   generateCompanionBridgeBundle,
+  type BridgeAdaptMode,
 } from './modpack-analyzer.js';
 
 const execFileAsync = promisify(execFile);
 
 export type BridgeOutputFormat = 'jar' | 'zip';
+export type { BridgeAdaptMode };
 
 export interface BridgeBuildEnvInfo {
   javaAvailable: boolean;
@@ -31,6 +34,7 @@ export interface BridgeBuildEnvInfo {
 export interface BridgeBuildJobPublic {
   id: string;
   format: BridgeOutputFormat;
+  adaptMode: BridgeAdaptMode;
   loader: ModLoaderName;
   mcVersion: string;
   status: 'queued' | 'running' | 'completed' | 'failed';
@@ -53,12 +57,15 @@ interface BridgeBuildJobInternal extends BridgeBuildJobPublic {
 
 export interface StartBridgeJobOptions {
   format: BridgeOutputFormat;
+  adaptMode?: BridgeAdaptMode;
   loader: ModLoaderName;
   mcVersion: string;
   wsUrl: string;
   token: string;
   botUsername: string;
   syncIntervalTicks?: number;
+  modpackName?: string;
+  modpackMods?: string[];
 }
 
 async function copyDirRecursive(src: string, dst: string): Promise<void> {
@@ -176,10 +183,12 @@ export class BridgeBuildManager {
       : profile.loaders[0] ?? 'neoforge';
     const mcVersion = profile.mcVersion;
 
+    const adaptMode: BridgeAdaptMode = options.adaptMode ?? 'standard';
     const id = crypto.randomBytes(6).toString('hex');
     const job: BridgeBuildJobInternal = {
       id,
       format: options.format,
+      adaptMode,
       loader,
       mcVersion,
       status: 'queued',
@@ -200,7 +209,7 @@ export class BridgeBuildManager {
     this.jobs.set(id, job);
     this.pruneOldJobs();
 
-    void this.runJob(job, { ...options, loader, mcVersion });
+    void this.runJob(job, { ...options, adaptMode, loader, mcVersion });
     return this.toPublic(job);
   }
 
@@ -225,6 +234,7 @@ export class BridgeBuildManager {
     return {
       id: job.id,
       format: job.format,
+      adaptMode: job.adaptMode,
       loader: job.loader,
       mcVersion: job.mcVersion,
       status: job.status,
@@ -263,14 +273,20 @@ export class BridgeBuildManager {
 
   private async runJob(
     job: BridgeBuildJobInternal,
-    options: StartBridgeJobOptions & { loader: ModLoaderName; mcVersion: string }
+    options: StartBridgeJobOptions & { adaptMode: BridgeAdaptMode; loader: ModLoaderName; mcVersion: string }
   ): Promise<void> {
     job.status = 'running';
     try {
+      const adaptMode = options.adaptMode;
       if (options.format === 'zip') {
         job.progress = 20;
-        job.stage = '正在收集伴生 Mod 源码与预填配置...';
-        this.pushLog(job, `Collecting mod-bridge/${options.loader} for MC ${options.mcVersion}`);
+        job.stage =
+          adaptMode === 'auto_generate'
+            ? '正在按整合包生成定制适配器源码并打包...'
+            : adaptMode === 'runtime_probe'
+              ? '正在收集伴生 Mod 源码（启用路线 A 运行时自省）...'
+              : '正在收集伴生 Mod 源码与预填配置...';
+        this.pushLog(job, `Collecting mod-bridge/${options.loader} for MC ${options.mcVersion} (mode=${adaptMode})`);
 
         const bundle = await generateCompanionBridgeBundle({
           loader: options.loader,
@@ -280,6 +296,9 @@ export class BridgeBuildManager {
           botUsername: options.botUsername,
           syncIntervalTicks: options.syncIntervalTicks,
           modBridgeRootDir: this.modBridgeRoot,
+          adaptMode,
+          modpackName: options.modpackName,
+          modpackMods: options.modpackMods,
         });
 
         job.progress = 90;
@@ -297,7 +316,30 @@ export class BridgeBuildManager {
       }
 
       // === DIRECT .JAR OUTPUT ===
-      const cacheFileName = `mc-gemini-bridge-${options.loader}-${options.mcVersion}.jar`;
+      let autoGenSource: { javaSource: string; reportMarkdown: string; generatedSlugs: string[] } | null = null;
+      let cacheFileName = `mc-gemini-bridge-${options.loader}-${options.mcVersion}.jar`;
+      let outputFileName =
+        adaptMode === 'runtime_probe'
+          ? `mc-gemini-bridge-${options.loader}-${options.mcVersion}-probe.jar`
+          : cacheFileName;
+
+      if (adaptMode === 'auto_generate' && options.loader === 'neoforge') {
+        autoGenSource = generateAutoModpackAdapterJava(
+          options.modpackName ?? 'Custom Modpack',
+          options.modpackMods ?? []
+        );
+        const packHash = crypto
+          .createHash('sha1')
+          .update(autoGenSource.generatedSlugs.join(','))
+          .digest('hex')
+          .slice(0, 8);
+        cacheFileName = `mc-gemini-bridge-${options.loader}-${options.mcVersion}-auto-${packHash}.jar`;
+        outputFileName = cacheFileName;
+        this.pushLog(
+          job,
+          `Route B auto-generated adapter for ${autoGenSource.generatedSlugs.length} mod(s): ${autoGenSource.generatedSlugs.slice(0, 12).join(', ')}`
+        );
+      }
       const cachedJarPath = path.join(this.cacheDir, cacheFileName);
 
       job.progress = 10;
@@ -327,7 +369,12 @@ export class BridgeBuildManager {
           `Toolchain OK: Java ${envInfo.javaVersion ?? 'unknown'}, Gradle ${envInfo.gradleVersion ?? 'unknown'}`
         );
 
-        baseJarBuf = await this.compileBaseJar(job, options.loader, options.mcVersion);
+        baseJarBuf = await this.compileBaseJar(
+          job,
+          options.loader,
+          options.mcVersion,
+          autoGenSource?.javaSource ?? null
+        );
 
         await fs.mkdir(this.cacheDir, { recursive: true });
         const tmpCache = `${cachedJarPath}.${process.pid}.${Date.now()}.tmp`;
@@ -338,13 +385,15 @@ export class BridgeBuildManager {
 
       // Inject customized `mc-gemini-bridge-defaults.json` directly into the JAR so it is plug-and-play!
       job.progress = 92;
-      job.stage = '正在将你的 WebSocket 地址与 Token 写入 JAR 内置配置...';
+      job.stage = '正在将你的 WebSocket 地址、Token 与适配模式写入 JAR 内置配置...';
       const embeddedDefaults = JSON.stringify(
         {
           wsUrl: options.wsUrl,
           token: options.token,
           botUsername: options.botUsername,
           syncIntervalTicks: options.syncIntervalTicks ?? 20,
+          adaptMode,
+          enableRuntimeProbe: adaptMode === 'runtime_probe',
         },
         null,
         2
@@ -354,13 +403,13 @@ export class BridgeBuildManager {
       ]);
 
       job.artifactBuffer = patchedJar;
-      job.fileName = cacheFileName;
+      job.fileName = outputFileName;
       job.fileSize = patchedJar.length;
       job.downloadUrl = `/api/mod-bridge/jobs/${job.id}/download`;
       job.progress = 100;
       job.stage = job.cacheHit
-        ? '已秒速生成定制 .jar（内置配置，丢进服务端 mods/ 即可）！'
-        : 'Gradle 编译成功！已生成内置配置的定制 .jar，丢进服务端 mods/ 即可！';
+        ? `已秒速生成定制 .jar（模式：${adaptMode}，丢进服务端 mods/ 即可）！`
+        : `Gradle 编译成功！已生成定制 .jar（模式：${adaptMode}），丢进服务端 mods/ 即可！`;
       job.status = 'completed';
       job.finishedAt = Date.now();
     } catch (err) {
@@ -375,7 +424,8 @@ export class BridgeBuildManager {
   private async compileBaseJar(
     job: BridgeBuildJobInternal,
     loader: ModLoaderName,
-    mcVersion: string
+    mcVersion: string,
+    autoAdapterJavaSource: string | null = null
   ): Promise<Buffer> {
     const workRoot = await fs.mkdtemp(path.join(os.tmpdir(), `mc-bridge-build-${loader}-`));
     try {
@@ -383,6 +433,15 @@ export class BridgeBuildManager {
       job.stage = '正在准备隔离构建目录...';
       await copyDirRecursive(path.join(this.modBridgeRoot, 'common'), path.join(workRoot, 'common'));
       await copyDirRecursive(path.join(this.modBridgeRoot, loader), path.join(workRoot, loader));
+
+      if (autoAdapterJavaSource && loader === 'neoforge') {
+        const autoPath = path.join(
+          workRoot,
+          'neoforge/src/main/java/io/mcgemini/bridge/neoforge/AutoGeneratedModpackAdapter.java'
+        );
+        await fs.writeFile(autoPath, autoAdapterJavaSource, 'utf8');
+        this.pushLog(job, 'Injected AutoGeneratedModpackAdapter.java into NeoForge build workspace');
+      }
 
       const loaderDir = path.join(workRoot, loader);
       const gradleUserHome = path.join(this.cacheDir, '.gradle-home');

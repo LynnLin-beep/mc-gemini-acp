@@ -109,6 +109,8 @@ public final class McGeminiNeoForgeBridge {
 
     public McGeminiNeoForgeBridge() {
         this.config = BridgeConfig.loadOrCreate(FMLPaths.CONFIGDIR.get());
+        ModpackAdapters.RUNTIME_PROBE_ENABLED =
+                this.config.enableRuntimeProbe || "runtime_probe".equalsIgnoreCase(this.config.adaptMode);
         NeoForge.EVENT_BUS.register(this);
     }
 

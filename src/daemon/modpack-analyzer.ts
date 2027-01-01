@@ -8,6 +8,8 @@ import {
   type ModLoaderName,
 } from '../bridge/version-compat.js';
 
+export type BridgeAdaptMode = 'standard' | 'runtime_probe' | 'auto_generate';
+
 export interface ModpackAnalysisResult {
   fileName: string;
   packName: string | null;
@@ -17,6 +19,7 @@ export interface ModpackAnalysisResult {
   modLoaderVersion: string | null;
   modCount: number;
   sampleMods: string[];
+  allMods: string[];
   supportedByMatrix: boolean;
   recommendedBuildVersion: string;
   javaVersion: number;
@@ -137,9 +140,13 @@ function parseJsonManifest(
       modLoaderVersion = deps['fabric-loader'];
     }
     const files = Array.isArray(parsed.files)
-      ? (parsed.files as Array<{ path?: string }>)
+      ? (parsed.files as Array<{ path?: string; env?: { server?: string } }>)
       : [];
     const mods = files
+      .filter((f) => f?.env?.server !== 'unsupported')
+      .map((f) => (typeof f?.path === 'string' ? path.basename(f.path) : ''))
+      .filter((n) => n.endsWith('.jar'));
+    const allJarMods = files
       .map((f) => (typeof f?.path === 'string' ? path.basename(f.path) : ''))
       .filter((n) => n.endsWith('.jar'));
     return {
@@ -148,8 +155,9 @@ function parseJsonManifest(
       mcVersion,
       modLoader,
       modLoaderVersion,
-      modCount: mods.length,
+      modCount: allJarMods.length,
       sampleMods: mods.slice(0, 20),
+      allMods: mods,
     };
   }
 
@@ -254,6 +262,7 @@ function finalizeAnalysis(
     modLoaderVersion: partial.modLoaderVersion ?? null,
     modCount: partial.modCount ?? 0,
     sampleMods: partial.sampleMods ?? [],
+    allMods: partial.allMods ?? partial.sampleMods ?? [],
     supportedByMatrix,
     recommendedBuildVersion: profile.mcVersion,
     javaVersion: profile.javaVersion,
@@ -621,6 +630,285 @@ export interface GenerateBridgeBundleOptions {
   botUsername: string;
   syncIntervalTicks?: number;
   modBridgeRootDir?: string;
+  adaptMode?: BridgeAdaptMode;
+  modpackName?: string;
+  modpackMods?: string[];
+}
+
+const BUILTIN_COVERED_TOKENS = [
+  'create', 'railways', 'yes_steve_model', 'ysm', 'touhou', 'maid',
+  'farmersdelight', 'culturaldelights', 'mynethersdelight', 'oceansdelight', 'kaleidoscope',
+  'confluence', 'tacz', 'lrtactical', 'irons_spellbooks', 'irons_lib', 'slashblade',
+  'playerrevive', 'beyonddimensions', 'ftb-quests', 'ftbquests', 'ftb-teams', 'ftb-library',
+  'netmusic', 'immersive_melodies', 'backpack',
+];
+
+const LIBRARY_OR_PERF_TOKENS = [
+  'architectury', 'balm', 'caelus', 'cloth-config', 'creativecore', 'curios',
+  'ferritecore', 'fzzy_config', 'geckolib', 'konkrete', 'kotlinforforge', 'ldlib',
+  'lionfishapi', 'lithium', 'modernfix', 'moonlight', 'photon', 'player-animation',
+  'rhino', 'thedragonlib', 'fdlib', 'nmbl', 'appleskin', 'kilagraph', 'kubejs', 'lootjs',
+  'sodium', 'iris', 'jei', 'xaero', 'fancymenu', 'yacl', 'yet_another_config', 'puzzleslib',
+];
+
+function extractModSlug(raw: string): string {
+  const base = raw
+    .replace(/\.jar$/i, '')
+    .replace(/[-_+]?(neoforge|forge|fabric|mc|v)?[-_+]?\d+(\.\d+)*.*$/i, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  return base.slice(0, 32);
+}
+
+function escapeJavaString(s: string): string {
+  return s.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\r?\n/g, ' ');
+}
+
+export function generateAutoModpackAdapterJava(
+  packName: string,
+  rawMods: string[]
+): { javaSource: string; reportMarkdown: string; generatedSlugs: string[] } {
+  const seen = new Set<string>();
+  const generatedSlugs: string[] = [];
+  const builtinMatched: string[] = [];
+  const libSkipped: string[] = [];
+
+  for (const raw of rawMods) {
+    const trimmed = String(raw || '').trim();
+    if (!trimmed) continue;
+    const lower = trimmed.toLowerCase();
+    if (BUILTIN_COVERED_TOKENS.some((t) => lower.includes(t))) {
+      builtinMatched.push(trimmed);
+      continue;
+    }
+    if (LIBRARY_OR_PERF_TOKENS.some((t) => lower.includes(t))) {
+      libSkipped.push(trimmed);
+      continue;
+    }
+    const slug = extractModSlug(trimmed);
+    if (!slug || slug.length < 2 || seen.has(slug)) continue;
+    seen.add(slug);
+    generatedSlugs.push(slug);
+    if (generatedSlugs.length >= 24) break;
+  }
+
+  const slugArrayLiteral = generatedSlugs.map((s) => `"${escapeJavaString(s)}"`).join(', ');
+  const safePack = escapeJavaString(packName || 'Custom Modpack');
+
+  const javaSource = `package io.mcgemini.bridge.neoforge;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.Vec3;
+
+/**
+ * Auto-generated Route B modpack adapter for "${safePack}".
+ * Provides namespace-scoped scan, block/entity interact, and item use actions
+ * for pack mods not already covered by built-in adapters.
+ */
+public final class AutoGeneratedModpackAdapter {
+    public static final String PACK_NAME = "${safePack}";
+    public static final Set<String> GENERATED_MODS = Set.of(${slugArrayLiteral});
+
+    private AutoGeneratedModpackAdapter() {}
+
+    public static ModpackAdapters.AdapterResult dispatch(
+            MinecraftServer server,
+            ServerPlayer player,
+            String action,
+            JsonObject params
+    ) {
+        String act = action == null ? "" : action.trim().toLowerCase(Locale.ROOT);
+        if ("auto_pack_manifest".equals(act)) {
+            JsonArray mods = new JsonArray();
+            JsonArray actions = new JsonArray();
+            for (String m : GENERATED_MODS) {
+                mods.add(m);
+                actions.add("auto_" + m + "_scan");
+                actions.add("auto_" + m + "_interact");
+                actions.add("auto_" + m + "_use");
+            }
+            JsonObject data = new JsonObject();
+            data.addProperty("packName", PACK_NAME);
+            data.add("generatedMods", mods);
+            data.add("actions", actions);
+            return ModpackAdapters.AdapterResult.ok(
+                    "Auto-generated Route B adapter for '" + PACK_NAME + "' covering " + GENERATED_MODS.size() + " mod(s).",
+                    data
+            );
+        }
+        if (!act.startsWith("auto_")) return null;
+        String rest = act.substring(5);
+        String op;
+        String modSlug;
+        if (rest.endsWith("_scan")) {
+            op = "scan";
+            modSlug = rest.substring(0, rest.length() - 5);
+        } else if (rest.endsWith("_interact")) {
+            op = "interact";
+            modSlug = rest.substring(0, rest.length() - 9);
+        } else if (rest.endsWith("_use")) {
+            op = "use";
+            modSlug = rest.substring(0, rest.length() - 4);
+        } else {
+            return null;
+        }
+        if (!GENERATED_MODS.contains(modSlug)) return null;
+
+        return switch (op) {
+            case "scan" -> scanModNamespace(player, modSlug, params);
+            case "interact" -> interactModNamespace(player, modSlug, params);
+            case "use" -> useModItem(player, modSlug);
+            default -> null;
+        };
+    }
+
+    private static ModpackAdapters.AdapterResult scanModNamespace(ServerPlayer player, String slug, JsonObject params) {
+        int radius = params != null && params.has("radius") ? Math.max(2, Math.min(20, params.get("radius").getAsInt())) : 12;
+        ServerLevel level = player.serverLevel();
+        BlockPos origin = player.blockPosition();
+        JsonArray blocks = new JsonArray();
+        for (int dx = -radius; dx <= radius && blocks.size() < 25; dx++) {
+            for (int dy = -6; dy <= 6 && blocks.size() < 25; dy++) {
+                for (int dz = -radius; dz <= radius && blocks.size() < 25; dz++) {
+                    BlockPos bp = origin.offset(dx, dy, dz);
+                    BlockState st = level.getBlockState(bp);
+                    if (st.isAir()) continue;
+                    String id = BuiltInRegistries.BLOCK.getKey(st.getBlock()).toString().toLowerCase(Locale.ROOT);
+                    if (id.contains(slug)) {
+                        JsonObject o = new JsonObject();
+                        o.addProperty("block", id);
+                        o.addProperty("x", bp.getX());
+                        o.addProperty("y", bp.getY());
+                        o.addProperty("z", bp.getZ());
+                        blocks.add(o);
+                    }
+                }
+            }
+        }
+        List<Entity> ents = level.getEntities(player, player.getBoundingBox().inflate(radius), e -> {
+            if (!e.isAlive() || e == player) return false;
+            return BuiltInRegistries.ENTITY_TYPE.getKey(e.getType()).toString().toLowerCase(Locale.ROOT).contains(slug);
+        });
+        ents.sort(Comparator.comparingDouble(e -> e.distanceToSqr(player)));
+        JsonArray entities = new JsonArray();
+        for (Entity e : ents) {
+            entities.add(ModpackAdapters.inspectEntity(e));
+            if (entities.size() >= 15) break;
+        }
+        JsonObject data = new JsonObject();
+        data.addProperty("mod", slug);
+        data.add("blocks", blocks);
+        data.add("entities", entities);
+        return ModpackAdapters.AdapterResult.ok(
+                "Scanned '" + slug + "': " + blocks.size() + " block(s), " + entities.size() + " entity(ies).",
+                data
+        );
+    }
+
+    private static ModpackAdapters.AdapterResult interactModNamespace(ServerPlayer player, String slug, JsonObject params) {
+        ServerLevel level = player.serverLevel();
+        List<Entity> ents = level.getEntities(player, player.getBoundingBox().inflate(10.0), e -> {
+            if (!e.isAlive() || e == player) return false;
+            return BuiltInRegistries.ENTITY_TYPE.getKey(e.getType()).toString().toLowerCase(Locale.ROOT).contains(slug);
+        });
+        ents.sort(Comparator.comparingDouble(e -> e.distanceToSqr(player)));
+        if (!ents.isEmpty()) {
+            Entity target = ents.get(0);
+            if (player instanceof GeminiBotPlayer bot) bot.lookAtPos(target.getEyePosition());
+            InteractionResult res = player.interactOn(target, InteractionHand.MAIN_HAND);
+            return ModpackAdapters.AdapterResult.ok(
+                    "Interacted with '" + slug + "' entity " + target.getName().getString() + " -> " + res.name(),
+                    ModpackAdapters.inspectEntity(target)
+            );
+        }
+        BlockPos origin = player.blockPosition();
+        BlockPos best = null;
+        double bestDist = Double.MAX_VALUE;
+        for (int dx = -8; dx <= 8; dx++) {
+            for (int dy = -4; dy <= 4; dy++) {
+                for (int dz = -8; dz <= 8; dz++) {
+                    BlockPos bp = origin.offset(dx, dy, dz);
+                    BlockState st = level.getBlockState(bp);
+                    if (st.isAir()) continue;
+                    String id = BuiltInRegistries.BLOCK.getKey(st.getBlock()).toString().toLowerCase(Locale.ROOT);
+                    if (id.contains(slug)) {
+                        double d = bp.distSqr(origin);
+                        if (d < bestDist) {
+                            bestDist = d;
+                            best = bp.immutable();
+                        }
+                    }
+                }
+            }
+        }
+        if (best != null) {
+            Vec3 center = Vec3.atCenterOf(best);
+            if (player instanceof GeminiBotPlayer bot) bot.lookAtPos(center);
+            BlockHitResult hit = new BlockHitResult(center, Direction.UP, best, false);
+            InteractionResult res = player.gameMode.useItemOn(player, level, player.getMainHandItem(), InteractionHand.MAIN_HAND, hit);
+            if (!res.consumesAction()) res = level.getBlockState(best).useWithoutItem(level, player, hit);
+            return ModpackAdapters.AdapterResult.ok(
+                    "Interacted with '" + slug + "' block at (" + best.toShortString() + ") -> " + res.name(),
+                    null
+            );
+        }
+        return ModpackAdapters.AdapterResult.fail("No nearby block or entity matching '" + slug + "'.", "NOT_FOUND");
+    }
+
+    private static ModpackAdapters.AdapterResult useModItem(ServerPlayer player, String slug) {
+        Inventory inv = player.getInventory();
+        for (int i = 0; i < inv.items.size(); i++) {
+            ItemStack st = inv.getItem(i);
+            if (st.isEmpty()) continue;
+            String id = BuiltInRegistries.ITEM.getKey(st.getItem()).toString().toLowerCase(Locale.ROOT);
+            if (!id.contains(slug)) continue;
+            if (i < 9) {
+                inv.selected = i;
+            } else {
+                ItemStack cur = inv.getItem(inv.selected);
+                inv.setItem(inv.selected, st);
+                inv.setItem(i, cur);
+            }
+            InteractionResult res = player.gameMode.useItem(player, player.serverLevel(), player.getMainHandItem(), InteractionHand.MAIN_HAND);
+            return ModpackAdapters.AdapterResult.ok("Used '" + id + "' -> " + res.name(), null);
+        }
+        return ModpackAdapters.AdapterResult.fail("No inventory item matching '" + slug + "'.", "ITEM_NOT_FOUND");
+    }
+}
+`;
+
+  const reportMarkdown = [
+    `# Route B Auto-Generated Adapter Report (${packName || 'Custom Modpack'})`,
+    '',
+    `- Built-in adapters matched: ${builtinMatched.length}`,
+    `- Library / client / perf mods skipped: ${libSkipped.length}`,
+    `- Auto-generated namespace adapters: ${generatedSlugs.length}`,
+    '',
+    '## Generated Mod Actions',
+    ...generatedSlugs.map((s) => `- \`${s}\`: \`auto_${s}_scan\`, \`auto_${s}_interact\`, \`auto_${s}_use\``),
+    '',
+  ].join('\n');
+
+  return { javaSource, reportMarkdown, generatedSlugs };
 }
 
 /**
@@ -643,11 +931,14 @@ export async function generateCompanionBridgeBundle(
 
   const files: Array<{ name: string; content: Buffer | string }> = [];
 
+  const adaptMode: BridgeAdaptMode = options.adaptMode ?? 'standard';
   const bridgeConfig = {
     wsUrl: options.wsUrl,
     token: options.token,
     botUsername: options.botUsername,
     syncIntervalTicks: options.syncIntervalTicks ?? 20,
+    adaptMode,
+    enableRuntimeProbe: adaptMode === 'runtime_probe',
   };
   files.push({
     name: 'config/mc-gemini-bridge.json',
@@ -709,8 +1000,24 @@ export async function generateCompanionBridgeBundle(
     files.push(f);
   }
 
+  if (adaptMode === 'auto_generate' && loader === 'neoforge') {
+    const autoGen = generateAutoModpackAdapterJava(
+      options.modpackName ?? 'Custom Modpack',
+      options.modpackMods ?? []
+    );
+    files.push({
+      name: 'mod-bridge/neoforge/src/main/java/io/mcgemini/bridge/neoforge/AutoGeneratedModpackAdapter.java',
+      content: autoGen.javaSource,
+    });
+    files.push({
+      name: 'AUTO_ADAPTER_REPORT.md',
+      content: autoGen.reportMarkdown,
+    });
+  }
+
+  const modeSuffix = adaptMode === 'standard' ? '' : `-${adaptMode}`;
   return {
-    fileName: `mc-gemini-bridge-${loader}-${targetVersion}.zip`,
+    fileName: `mc-gemini-bridge-${loader}-${targetVersion}${modeSuffix}.zip`,
     buffer: createZipBuffer(files),
   };
 }
